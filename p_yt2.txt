@@ -1,8 +1,0 @@
-SEARCH renderers: menuServiceItemRenderer:40, thumbnailOverlayToggleButtonRenderer:40, hotkeyDialogSectionOptionRenderer:28, buttonRenderer:27, searchFilterRenderer:25, metadataBadgeRenderer:22, videoRenderer:20, menuRenderer:20, menuNavigationItemRenderer:20, channelThumbnailWithLinkRenderer:20
-SEARCH extracted=20
-  {"id": "rFZHOHl-L8A", "title": "lofi hip hop radio \ud83d\udcda beats to relax/study to", "channel": "Lofi Girl", "len": "", "views": "", "thumb": "https://i.ytimg.com/vi/rFZHOHl-L8A/hq720.j
-  {"id": "n61ULEU7CO0", "title": "Best of lofi hip hop 2021 \u2728 [beats to relax/study to]", "channel": "Lofi Girl", "len": "6:10:58", "views": "59,153,378 views", "thumb": "https://i.ytimg.
-  {"id": "uWzSqdcfPZw", "title": "lofi hip hop radio \u2013 beats to sleep/study/relax to \u2615", "channel": "STEEZYASFUCK", "len": "", "views": "", "thumb": "https://i.ytimg.com/vi/uWzSqdcfP
-  {"id": "CLeZyIID9Bo", "title": "Chill Lofi Mix [chill lo-fi hip hop beats]", "channel": "Settle", "len": "1:44:52", "views": "35,558,219 views", "thumb": "https://i.ytimg.com/vi/CLeZyIID9Bo/
-NEXT renderers: hotkeyDialogSectionOptionRenderer:28, buttonRenderer:20, thumbnailOverlayTimeStatusRenderer:13, endScreenVideoRenderer:12, thumbnailOverlayNowPlayingRenderer:12, reelPlayerOverlayRenderer:6, menuServiceItemRenderer:4, engagementPanelSectionListRenderer:4
-NEXT related=0

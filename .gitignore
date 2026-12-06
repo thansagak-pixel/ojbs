@@ -29,6 +29,13 @@ AGENTS.md
 .DS_Store
 Thumbs.db
 
+# Scratch probe output
+p*.txt
+probe*.py
+out.txt
+err.txt
+hit.py
+
 # Local data
 *.log
 *.sqlite

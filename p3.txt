@@ -1,8 +1,0 @@
-FEtrending: FAIL HTTP Error 400: Bad Request
-FEexplore: FAIL HTTP Error 400: Bad Request
-FElibrary: ids=0 sample=
-home-noid: FAIL HTTP Error 400: Bad Request
-LOCKUP tiles=33
-   {"cid": "aZBP6Ay8YX4", "type": "LOCKUP_CONTENT_TYPE_VIDEO", "meta": "Introducing MedGemma 2"}
-   {"cid": "LOP8ul3KqQI", "type": "LOCKUP_CONTENT_TYPE_VIDEO", "meta": "Introducing Genie 4"}
-   {"cid": "Jh6mgf9M06M", "type": "LOCKUP_CONTENT_TYPE_VIDEO", "meta": "Gemini 4 Argon: What\u2019s new and what\u2019s next"}
