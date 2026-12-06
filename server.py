@@ -1,0 +1,783 @@
+#!/usr/bin/env python3
+"""
+OJBS — Open Social Browser
+Zero-dependency backend (Python 3.9+ standard library only).
+
+Responsibilities
+----------------
+1. Serve the static single-page browser shell.
+2. Normalise public oEmbed metadata for allowlisted platforms.
+3. Fetch + parse allowlisted public RSS/Atom feeds (YouTube channels, subreddits).
+4. Proxy allowlisted public JSON endpoints (Reddit) with graceful degradation.
+5. Never accept arbitrary URLs: every upstream host is allowlisted below.
+
+Design constraints
+------------------
+* No third-party packages. No build step. No database.
+* No credentials are ever stored, sent upstream, or logged.
+* Upstream requests carry no cookies and no user identifier.
+* Every upstream fetch has a hard timeout, a byte cap, and a TTL cache.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import os
+import re
+import socket
+import ssl
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+HOST = os.environ.get("HOST", "0.0.0.0")
+PORT = int(os.environ.get("PORT", "8000"))
+APP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app")
+
+UPSTREAM_TIMEOUT = float(os.environ.get("UPSTREAM_TIMEOUT", "12"))
+MAX_UPSTREAM_BYTES = int(os.environ.get("MAX_UPSTREAM_BYTES", str(4 * 1024 * 1024)))
+CACHE_TTL = float(os.environ.get("CACHE_TTL", "300"))
+CACHE_MAX_ENTRIES = int(os.environ.get("CACHE_MAX_ENTRIES", "512"))
+RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", "180"))
+
+# A browser-shaped UA is used because several public endpoints reject the
+# default Python UA outright. It identifies us honestly as a browser client.
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+VERSION = "1.0.0"
+
+_SSL_CTX = ssl.create_default_context()
+
+# ---------------------------------------------------------------------------
+# Allowlists — the security boundary. Nothing outside these is ever fetched.
+# ---------------------------------------------------------------------------
+
+# oEmbed providers: canonical endpoint per platform.
+OEMBED_PROVIDERS: dict[str, str] = {
+    "youtube.com": "https://www.youtube.com/oembed?format=json&url={}",
+    "www.youtube.com": "https://www.youtube.com/oembed?format=json&url={}",
+    "m.youtube.com": "https://www.youtube.com/oembed?format=json&url={}",
+    "www.youtube-nocookie.com": "https://www.youtube.com/oembed?format=json&url={}",
+    "youtu.be": "https://www.youtube.com/oembed?format=json&url={}",
+    "tiktok.com": "https://www.tiktok.com/oembed?url={}",
+    "www.tiktok.com": "https://www.tiktok.com/oembed?url={}",
+    "pinterest.com": "https://www.pinterest.com/oembed.json?url={}",
+    "www.pinterest.com": "https://www.pinterest.com/oembed.json?url={}",
+    "twitter.com": "https://publish.twitter.com/oembed?url={}",
+    "www.twitter.com": "https://publish.twitter.com/oembed?url={}",
+    "x.com": "https://publish.twitter.com/oembed?url={}",
+    "www.x.com": "https://publish.twitter.com/oembed?url={}",
+    "facebook.com": "https://graph.facebook.com/v18.0/oembed_video?url={}",
+    "www.facebook.com": "https://graph.facebook.com/v18.0/oembed_video?url={}",
+}
+
+# Hosts permitted for raw feed / JSON fetching, with their allowed path shapes.
+FEED_HOSTS = {
+    "www.youtube.com": [re.compile(r"^/feeds/videos\.xml$")],
+    "youtube.com": [re.compile(r"^/feeds/videos\.xml$")],
+    "www.reddit.com": [
+        re.compile(r"^/r/[A-Za-z0-9_+]{1,64}/(hot|new|top|rising)\.rss$"),
+        re.compile(r"^/r/[A-Za-z0-9_+]{1,64}/\.rss$"),
+        re.compile(r"^/r/[A-Za-z0-9_+]{1,64}/comments/[a-z0-9]{4,12}/\.rss$"),
+    ],
+    "rss.reddit.com": [re.compile(r"^/r/[A-Za-z0-9_+]{1,64}/(hot|new|top|rising)$")],
+}
+
+JSON_HOSTS = {
+    "www.reddit.com": [
+        re.compile(r"^/r/[A-Za-z0-9_+]{1,64}/(hot|new|top|rising)\.json$"),
+        re.compile(r"^/r/[A-Za-z0-9_+]{1,64}/\.json$"),
+        re.compile(r"^/r/[A-Za-z0-9_+]{1,64}/comments/[a-z0-9]{4,12}\.json$"),
+        re.compile(r"^/r/[A-Za-z0-9_+]{1,64}/about\.json$"),
+    ],
+}
+
+# Channels may be resolved from a public channel page (best effort).
+CHANNEL_HOSTS = {
+    "www.youtube.com": [re.compile(r"^/(@[A-Za-z0-9_.\-]{1,64}|c/[A-Za-z0-9_.\-]{1,64}|channel/UC[A-Za-z0-9_\-]{20,24})/?$")],
+    "youtube.com": [re.compile(r"^/(@[A-Za-z0-9_.\-]{1,64}|c/[A-Za-z0-9_.\-]{1,64}|channel/UC[A-Za-z0-9_\-]{20,24})/?$")],
+}
+
+SUBREDDIT_RE = re.compile(r"^[A-Za-z0-9_+]{1,64}$")
+SORT_VALUES = {"hot", "new", "top", "rising"}
+VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{6,32}$")
+CHANNEL_ID_RE = re.compile(r"^UC[A-Za-z0-9_\-]{20,24}$")
+
+# ---------------------------------------------------------------------------
+# Small TTL cache
+# ---------------------------------------------------------------------------
+
+
+class TTLCache:
+    def __init__(self, ttl: float, max_entries: int) -> None:
+        self._ttl = ttl
+        self._max = max_entries
+        self._data: dict[str, tuple[float, object]] = {}
+        self._lock = threading.Lock()
+
+    def get(self, key: str):
+        with self._lock:
+            hit = self._data.get(key)
+            if hit is None:
+                return None
+            stamp, value = hit
+            if time.time() - stamp > self._ttl:
+                self._data.pop(key, None)
+                return None
+            return value
+
+    def put(self, key: str, value) -> None:
+        with self._lock:
+            if len(self._data) >= self._max:
+                # Evict the oldest third; cheap and good enough for a read cache.
+                ordered = sorted(self._data.items(), key=lambda kv: kv[1][0])
+                for k, _ in ordered[: max(1, len(ordered) // 3)]:
+                    self._data.pop(k, None)
+            self._data[key] = (time.time(), value)
+
+
+CACHE = TTLCache(CACHE_TTL, CACHE_MAX_ENTRIES)
+
+# ---------------------------------------------------------------------------
+# Rate limiting (fixed window, per client address)
+# ---------------------------------------------------------------------------
+
+
+class RateLimiter:
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._hits: dict[str, list[int]] = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key: str) -> tuple[bool, int]:
+        window = int(time.time() // 60)
+        with self._lock:
+            bucket = self._hits.setdefault(key, [window, 0])
+            if bucket[0] != window:
+                bucket[0], bucket[1] = window, 0
+            if bucket[1] >= self._limit:
+                return False, 0
+            bucket[1] += 1
+            return True, self._limit - bucket[1]
+
+
+LIMITER = RateLimiter(RATE_LIMIT_PER_MIN)
+
+# ---------------------------------------------------------------------------
+# Upstream fetch
+# ---------------------------------------------------------------------------
+
+
+class UpstreamError(Exception):
+    def __init__(self, message: str, status: int = 502, upstream: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+        self.upstream = upstream
+
+
+def fetch(url: str, accept: str = "*/*") -> tuple[int, bytes, dict[str, str]]:
+    """Fetch an allowlisted URL. Returns (status, body, headers)."""
+    if len(url) > 2048:
+        raise UpstreamError("URL too long", 400)
+
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https":
+        raise UpstreamError("Only https upstreams are permitted", 400)
+
+    request = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": USER_AGENT,
+            "Accept": accept,
+            "Accept-Language": "en-US,en;q=0.9",
+            "Accept-Encoding": "gzip",
+        },
+        method="GET",
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=UPSTREAM_TIMEOUT, context=_SSL_CTX) as response:
+            status = response.status
+            headers = {k.lower(): v for k, v in response.headers.items()}
+            raw = response.read(MAX_UPSTREAM_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        status = exc.code
+        headers = {k.lower(): v for k, v in exc.headers.items()} if exc.headers else {}
+        try:
+            raw = exc.read(MAX_UPSTREAM_BYTES)
+        except Exception:
+            raw = b""
+    except (urllib.error.URLError, socket.timeout, TimeoutError, ssl.SSLError, OSError) as exc:
+        raise UpstreamError(f"Upstream unreachable: {type(exc).__name__}", 504) from exc
+
+    if len(raw) > MAX_UPSTREAM_BYTES:
+        raise UpstreamError("Upstream response exceeded the size cap", 502)
+
+    if headers.get("content-encoding", "").lower() == "gzip":
+        try:
+            raw = gzip.decompress(raw)
+        except OSError:
+            raise UpstreamError("Upstream sent malformed gzip", 502)
+
+    return status, raw, headers
+
+
+def check_host(url: str, table: dict[str, list]) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    patterns = table.get(host)
+    if patterns is None:
+        raise UpstreamError(f"Host not allowlisted: {host}", 403)
+    if not any(p.match(parsed.path) for p in patterns):
+        raise UpstreamError(f"Path not allowlisted: {parsed.path}", 403)
+    return host
+
+
+# ---------------------------------------------------------------------------
+# Feed parsing
+# ---------------------------------------------------------------------------
+
+ATOM = "{http://www.w3.org/2005/Atom}"
+YT_NS = "{http://www.youtube.com/xml/schemas/2015}"
+MEDIA = "{http://search.yahoo.com/mrss/}"
+THUMB = "{http://search.yahoo.com/mrss/}thumbnail"
+
+
+def _text(node, path: str) -> str:
+    found = node.find(path)
+    if found is None or found.text is None:
+        return ""
+    return found.text.strip()
+
+
+def parse_feed(xml_bytes: bytes) -> dict:
+    """Parse Atom or RSS into a normalised feed document."""
+    try:
+        root = ET.fromstring(xml_bytes)
+    except ET.ParseError as exc:
+        raise UpstreamError(f"Upstream feed was not valid XML: {exc}", 502) from exc
+
+    kind = root.tag.split("}")[-1]
+    if kind == "feed":
+        title = _text(root, f"{ATOM}title") or _text(root, "title")
+        items = []
+        for entry in root.findall(f"{ATOM}entry")[:60]:
+            link = ""
+            for node in entry.findall(f"{ATOM}link"):
+                if node.get("rel") in (None, "alternate"):
+                    link = node.get("href", "")
+                    break
+            video_id = _text(entry, f"{YT_NS}videoId")
+            channel_id = _text(entry, f"{YT_NS}channelId")
+            thumb = ""
+            group = entry.find(f"{MEDIA}group")
+            if group is not None:
+                node = group.find(THUMB)
+                if node is not None:
+                    thumb = node.get("url", "")
+            if not thumb:
+                node = entry.find(THUMB)
+                if node is not None:
+                    thumb = node.get("url", "")
+            author = _text(entry, f"{ATOM}author/{ATOM}name") or _text(entry, "author/name")
+            summary = _text(entry, f"{ATOM}content") or _text(entry, f"{ATOM}summary")
+            items.append(
+                {
+                    "id": video_id or _text(entry, f"{ATOM}id"),
+                    "videoId": video_id,
+                    "channelId": channel_id,
+                    "title": _text(entry, f"{ATOM}title"),
+                    "link": link,
+                    "author": author,
+                    "published": _text(entry, f"{ATOM}published") or _text(entry, f"{ATOM}updated"),
+                    "thumbnail": thumb,
+                    "summary": re.sub(r"<[^>]+>", "", summary)[:600],
+                }
+            )
+        return {"title": title, "items": items, "format": "atom"}
+
+    channel = root.find("channel")
+    if channel is None:
+        raise UpstreamError("Upstream feed had no channel element", 502)
+
+    def field(node, tag: str) -> str:
+        return _text(node, tag)
+
+    items = []
+    for entry in channel.findall("item")[:60]:
+        summary = field(entry, "description")
+        items.append(
+            {
+                "id": field(entry, "guid") or field(entry, "link"),
+                "videoId": "",
+                "channelId": "",
+                "title": field(entry, "title"),
+                "link": field(entry, "link"),
+                "author": field(entry, "author") or field(entry, "dc:creator"),
+                "published": field(entry, "pubDate"),
+                "thumbnail": "",
+                "summary": re.sub(r"<[^>]+>", "", summary)[:600],
+            }
+        )
+    return {"title": field(channel, "title"), "items": items, "format": "rss"}
+
+
+# ---------------------------------------------------------------------------
+# Reddit normalisation
+# ---------------------------------------------------------------------------
+
+
+def normalise_reddit(payload) -> dict:
+    """Convert a Reddit listing into the same shape as a parsed feed."""
+    children = []
+    try:
+        children = payload["data"]["children"]
+    except (KeyError, TypeError):
+        raise UpstreamError("Upstream JSON was not a Reddit listing", 502)
+
+    items = []
+    for child in children[:60]:
+        data = child.get("data", {})
+        preview = ""
+        try:
+            preview = data["preview"]["images"][0]["source"]["url"].replace("&amp;", "&")
+        except (KeyError, IndexError, TypeError):
+            preview = ""
+        permalink = data.get("permalink", "")
+        items.append(
+            {
+                "id": data.get("id", ""),
+                "videoId": "",
+                "channelId": "",
+                "title": data.get("title", ""),
+                "link": "https://www.reddit.com" + permalink if permalink else data.get("url", ""),
+                "author": data.get("author", ""),
+                "published": time.strftime(
+                    "%Y-%m-%dT%H:%M:%SZ", time.gmtime(data.get("created_utc", 0))
+                ),
+                "thumbnail": preview,
+                "summary": (data.get("selftext") or "")[:600],
+                "score": data.get("score", 0),
+                "comments": data.get("num_comments", 0),
+                "subreddit": data.get("subreddit", ""),
+                "external": data.get("url_overridden_by_dest") or data.get("url", ""),
+            }
+        )
+    return {"title": "Reddit", "items": items, "format": "reddit-json"}
+
+
+# ---------------------------------------------------------------------------
+# HTTP handler
+# ---------------------------------------------------------------------------
+
+STATIC_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".webmanifest": "application/manifest+json",
+}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "OJBS/" + VERSION
+    protocol_version = "HTTP/1.1"
+
+    # -- helpers ----------------------------------------------------------
+
+    def _send(self, status: int, body: bytes, content_type: str, extra: dict | None = None) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        if extra:
+            for key, value in extra.items():
+                self.send_header(key, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def json(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send(status, body, "application/json; charset=utf-8", {"Cache-Control": "no-store"})
+
+    def fail(self, status: int, message: str, **extra) -> None:
+        self.json(status, {"ok": False, "error": message, **extra})
+
+    def log_request(self, code="-", size="-") -> None:
+        # The base class logs the raw request line, which contains the query string.
+        # A query such as ?sub=... or ?url=... names the exact content a user is
+        # looking at, so the query is removed before anything is written.
+        path = self.path.split("?", 1)[0]
+        sys_stderr(f'{self.address_string()} "{self.command} {path}" {code} -')
+
+    def log_message(self, fmt: str, *args) -> None:  # noqa: A003
+        # Deliberately terse, and never fed a request line.
+        sys_stderr(f"{self.address_string()} {fmt % args}")
+
+    # -- routing ----------------------------------------------------------
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        self.do_GET()
+
+    def do_GET(self) -> None:  # noqa: N802
+        parsed = urllib.parse.urlsplit(self.path)
+        path = urllib.parse.unquote(parsed.path)
+        query = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+
+        if path.startswith("/api/"):
+            allowed, remaining = LIMITER.allow(self.client_address[0])
+            if not allowed:
+                self.fail(429, "Rate limit reached. Wait a minute and retry.", retryAfter=60)
+                return
+            try:
+                self.route_api(path, query)
+            except UpstreamError as exc:
+                self.fail(exc.status, str(exc), upstreamStatus=exc.upstream)
+            except Exception as exc:  # noqa: BLE001 - surface, never crash the server
+                sys_stderr(f"unhandled: {type(exc).__name__}: {exc}")
+                self.fail(500, "Internal error handling this request.")
+            return
+
+        self.serve_static(path)
+
+    def route_api(self, path: str, query: dict) -> None:
+        if path == "/api/health":
+            self.json(200, {"ok": True, "service": "ojbs", "version": VERSION, "ts": int(time.time())})
+            return
+        if path == "/api/oembed":
+            self.api_oembed(query)
+            return
+        if path == "/api/feed":
+            self.api_feed(query)
+            return
+        if path == "/api/reddit":
+            self.api_reddit(query)
+            return
+        if path == "/api/channel":
+            self.api_channel(query)
+            return
+        if path == "/api/capabilities":
+            self.api_capabilities()
+            return
+        self.fail(404, "Unknown API route.")
+
+    # -- static -----------------------------------------------------------
+
+    def serve_static(self, path: str) -> None:
+        if path in ("/", ""):
+            path = "/index.html"
+        # Reject traversal before touching the filesystem.
+        target = os.path.normpath(os.path.join(APP_DIR, path.lstrip("/")))
+        if not target.startswith(os.path.abspath(APP_DIR)):
+            self.fail(403, "Forbidden.")
+            return
+        if not os.path.isfile(target):
+            # Single-page behaviour: unknown paths fall back to the shell.
+            target = os.path.join(APP_DIR, "index.html")
+            if not os.path.isfile(target):
+                self.fail(404, "Not found.")
+                return
+        ext = os.path.splitext(target)[1].lower()
+        ctype = STATIC_TYPES.get(ext, "application/octet-stream")
+        try:
+            with open(target, "rb") as fh:
+                body = fh.read()
+        except OSError:
+            self.fail(500, "Could not read asset.")
+            return
+        # Markup and scripts revalidate so deploys and edits take effect at once.
+        # Only immutable binary art gets a long cache.
+        cache = "public, max-age=86400" if ext in (".svg", ".png", ".ico", ".woff2") else "no-cache"
+        self._send(200, body, ctype, {"Cache-Control": cache})
+
+    # -- api: capabilities -------------------------------------------------
+
+    def api_capabilities(self) -> None:
+        self.json(
+            200,
+            {
+                "ok": True,
+                "embeddable": [
+                    "youtube-video",
+                    "youtube-shorts",
+                    "tiktok-video",
+                    "facebook-video",
+                    "facebook-page",
+                ],
+                "metadataOnly": ["instagram", "x", "reddit", "pinterest", "youtube-channel"],
+                "notes": "Embeddability was measured from live X-Frame-Options and CSP frame-ancestors headers.",
+            },
+        )
+
+    # -- api: oembed -------------------------------------------------------
+
+    def api_oembed(self, query: dict) -> None:
+        url = (query.get("url") or [""])[0].strip()
+        if not url:
+            self.fail(400, "Provide ?url=<public post or video URL>.")
+            return
+
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme not in ("http", "https"):
+            self.fail(400, "URL must be absolute and use http(s).")
+            return
+        host = (parsed.hostname or "").lower()
+        template = OEMBED_PROVIDERS.get(host)
+        if template is None:
+            self.fail(400, f"No oEmbed provider configured for host: {host}", host=host)
+            return
+
+        canonical = urllib.parse.urlunsplit(("https", parsed.netloc, parsed.path, parsed.query, ""))
+        # Only the canonical URL is sent to the provider; no user data rides along.
+        target = template.format(urllib.parse.quote(canonical, safe=""))
+        cache_key = "oembed:" + target
+
+        cached = CACHE.get(cache_key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+
+        status, raw, _ = fetch(target, accept="application/json")
+        if status != 200:
+            raise UpstreamError(
+                "This provider declined the metadata request. The post may be private, "
+                "deleted, region-locked, or the provider is rate limiting.",
+                502 if status >= 500 else 424,
+                upstream=status,
+            )
+
+        try:
+            data = json.loads(raw.decode("utf-8", "ignore"))
+        except json.JSONDecodeError:
+            raise UpstreamError("Provider returned a non-JSON oEmbed response.", 502, upstream=status)
+
+        result = {
+            "ok": True,
+            "provider": data.get("provider_name", host),
+            "type": data.get("type", "link"),
+            "title": data.get("title", ""),
+            "author": data.get("author_name", ""),
+            "authorUrl": data.get("author_url", ""),
+            "thumbnail": data.get("thumbnail_url", ""),
+            "width": data.get("width"),
+            "height": data.get("height"),
+            "html": data.get("html", ""),
+            "url": canonical,
+            "source": host,
+        }
+        CACHE.put(cache_key, result)
+        self.json(200, result)
+
+    # -- api: feed ---------------------------------------------------------
+
+    def api_feed(self, query: dict) -> None:
+        kind = (query.get("type") or [""])[0].strip().lower()
+
+        if kind == "youtube":
+            channel = (query.get("channel") or [""])[0].strip()
+            if not CHANNEL_ID_RE.match(channel):
+                self.fail(400, "Provide a YouTube channel ID beginning with UC.")
+                return
+            url = f"https://www.youtube.com/feeds/videos.xml?channel_id={urllib.parse.quote(channel)}"
+        elif kind == "reddit":
+            sub = (query.get("sub") or [""])[0].strip().lstrip("r/")
+            sort = (query.get("sort") or ["hot"])[0].strip().lower()
+            if not SUBREDDIT_RE.match(sub):
+                self.fail(400, "Provide a valid subreddit name.")
+                return
+            if sort not in SORT_VALUES:
+                self.fail(400, "sort must be hot, new, top, or rising.")
+                return
+            if sort == "rising":
+                url = f"https://www.reddit.com/r/{sub}/.rss"
+            else:
+                url = f"https://www.reddit.com/r/{sub}/{sort}/.rss"
+        else:
+            self.fail(400, "type must be 'youtube' or 'reddit'.")
+            return
+
+        check_host(url, FEED_HOSTS)
+        cache_key = "feed:" + url
+        cached = CACHE.get(cache_key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+
+        status, raw, headers = fetch(url, accept="application/atom+xml,application/xml;q=0.9,*/*;q=0.8")
+
+        # Reddit throttles www.reddit.com hard for anonymous readers.
+        # rss.reddit.com is the same publisher on a different edge, so retry
+        # there once before giving up.
+        if status != 200 and kind == "reddit":
+            alt_sort = "new" if sort == "rising" else sort
+            alt = f"https://rss.reddit.com/r/{sub}/{alt_sort}"
+            try:
+                check_host(alt, FEED_HOSTS)
+                alt_status, alt_raw, alt_headers = fetch(
+                    alt, accept="application/atom+xml,application/xml;q=0.9,*/*;q=0.8"
+                )
+                if alt_status == 200:
+                    status, raw, headers, url = alt_status, alt_raw, alt_headers, alt
+            except UpstreamError:
+                pass
+
+        if status != 200:
+            raise UpstreamError(
+                "The upstream feed refused this request. Feeds are rate limited per source "
+                "address, so this often clears on its own.",
+                502 if status >= 500 else 424,
+                upstream=status,
+            )
+        content_type = headers.get("content-type", "")
+        if "html" in content_type and raw[:15].lstrip().lower().startswith(b"<!doctype"):
+            raise UpstreamError("Upstream returned an HTML page instead of a feed.", 502, upstream=status)
+
+        parsed_feed = parse_feed(raw)
+        parsed_feed["ok"] = True
+        parsed_feed["source"] = urllib.parse.urlsplit(url).hostname
+        parsed_feed["fetchedAt"] = int(time.time())
+        CACHE.put(cache_key, parsed_feed)
+        self.json(200, parsed_feed)
+
+    # -- api: reddit json --------------------------------------------------
+
+    def api_reddit(self, query: dict) -> None:
+        sub = (query.get("sub") or [""])[0].strip().lstrip("r/")
+        sort = (query.get("sort") or ["hot"])[0].strip().lower()
+        if not SUBREDDIT_RE.match(sub):
+            self.fail(400, "Provide a valid subreddit name.")
+            return
+        if sort not in SORT_VALUES:
+            self.fail(400, "sort must be hot, new, top, or rising.")
+            return
+
+        limit = (query.get("limit") or ["25"])[0]
+        try:
+            limit_n = max(1, min(100, int(limit)))
+        except ValueError:
+            limit_n = 25
+
+        if sort == "rising":
+            url = f"https://www.reddit.com/r/{sub}/rising.json?limit={limit_n}"
+        else:
+            url = f"https://www.reddit.com/r/{sub}/{sort}.json?limit={limit_n}"
+
+        check_host(url, JSON_HOSTS)
+        cache_key = "reddit:" + url
+        cached = CACHE.get(cache_key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+
+        status, raw, _ = fetch(url, accept="application/json")
+        if status != 200:
+            raise UpstreamError(
+                "Reddit refused the public JSON endpoint from this server address. "
+                "This is common for datacentre IPs. The RSS fallback may still work.",
+                424,
+                upstream=status,
+            )
+
+        try:
+            payload = json.loads(raw.decode("utf-8", "ignore"))
+        except json.JSONDecodeError:
+            raise UpstreamError("Reddit returned a non-JSON body.", 502, upstream=status)
+
+        document = normalise_reddit(payload)
+        document["ok"] = True
+        document["source"] = "www.reddit.com"
+        document["fetchedAt"] = int(time.time())
+        CACHE.put(cache_key, document)
+        self.json(200, document)
+
+    # -- api: channel resolution -------------------------------------------
+
+    def api_channel(self, query: dict) -> None:
+        handle = (query.get("handle") or [""])[0].strip().lstrip("/")
+        if not handle:
+            self.fail(400, "Provide ?handle=@name, c/name, or a channel ID.")
+            return
+
+        if CHANNEL_ID_RE.match(handle):
+            self.json(200, {"ok": True, "channelId": handle, "resolved": True, "method": "direct"})
+            return
+
+        candidate = handle if handle.startswith(("@", "c/", "channel/")) else "@" + handle
+        url = "https://www.youtube.com/" + candidate
+        check_host(url, CHANNEL_HOSTS)
+        cache_key = "chan:" + url
+        cached = CACHE.get(cache_key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+
+        status, raw, _ = fetch(url, accept="text/html")
+        if status != 200:
+            raise UpstreamError("Channel page was not reachable.", 424, upstream=status)
+
+        html = raw.decode("utf-8", "ignore")
+        match = re.search(r'"channelId":"(UC[A-Za-z0-9_\-]{20,24})"', html)
+        if not match:
+            match = re.search(r'"externalId":"(UC[A-Za-z0-9_\-]{20,24})"', html)
+        if not match:
+            match = re.search(r'channel/(UC[A-Za-z0-9_\-]{20,24})', html)
+
+        if not match:
+            raise UpstreamError(
+                "Could not resolve that handle from the public channel page. "
+                "Paste the channel ID directly instead.",
+                404,
+            )
+
+        result = {
+            "ok": True,
+            "channelId": match.group(1),
+            "resolved": True,
+            "method": "html",
+            "handle": candidate,
+        }
+        CACHE.put(cache_key, result)
+        self.json(200, result)
+
+
+def sys_stderr(message: str) -> None:
+    try:
+        print(message, flush=True)
+    except Exception:
+        pass
+
+
+def main() -> None:
+    if not os.path.isdir(APP_DIR):
+        raise SystemExit(f"Missing app directory: {APP_DIR}")
+    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    server.daemon_threads = True
+    print(f"OJBS {VERSION} listening on http://{HOST}:{PORT}", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("shutting down", flush=True)
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

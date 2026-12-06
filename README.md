@@ -1,0 +1,280 @@
+# OJBS — Open Social Browser
+
+A browser-shaped front end for the **public** web of social media. Open YouTube videos,
+TikTok clips, Facebook videos, Reddit communities and more without signing in to any of
+them, and without this app ever asking you for a password.
+
+No account. No third-party credentials. No tracking pixels. No build step, no npm, no
+node_modules — the whole thing is a Python standard-library server plus one vanilla
+ES-module front end.
+
+---
+
+## The honest summary first
+
+Most of the concept works. One part of it cannot work, and no amount of engineering will
+change that.
+
+**What works:** opening and playing public content from platforms that publish an embed
+surface (YouTube, TikTok, Facebook video/page, plus metadata for X, Pinterest, Reddit),
+searching and browsing real feeds where a platform publishes a public feed (YouTube
+channels, Reddit listings), and a genuine browser shell with tabs, history, bookmarks,
+back/forward, dark mode, and a local on-device state store.
+
+**What cannot work:** rendering *another platform's own site* inside this one. Every major
+platform sends `X-Frame-Options: SAMEORIGIN` or `X-Frame-Options: DENY`, or a Content
+Security Policy `frame-ancestors` directive, which instructs the browser to refuse to
+display that site inside a frame. The only way around a header like that is to strip or
+forge it, which means bypassing an access control the platform deliberately set. OJBS does
+not do that, and the alternatives people usually reach for — a headless browser farm, a
+scraping pool, a residential proxy mesh — are the same bypass wearing a different hat,
+plus a way to get an IP range banned.
+
+So OJBS does the legitimate version instead: it uses each platform's **published embed
+surface** for anything that renders, its **published feeds and oEmbed endpoints** for
+anything it can list, and for everything else it hands you a clean, one-click hand-off to
+the real thing on the real site. It tells you which is which, per platform, in the UI and
+in the table below.
+
+Nothing here fakes a result. When a platform refuses, the app says so and says why.
+
+---
+
+## Compatibility table
+
+Measured, not assumed. Every row below comes from a real HTTP request against the live
+platform; the raw evidence is in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+
+Legend — **Embed**: does the content render inside OJBS · **Feed**: can OJBS list public
+content · **Search**: does OJBS search inside the platform · **Profile**: can OJBS show a
+public profile.
+
+| Platform | Embed | Feed | Search | Profile | Notes |
+|---|---|---|---|---|---|
+| **YouTube** | ✅ video + Shorts | ✅ channel uploads (RSS) | ⚠️ hand-off | ⚠️ channel via RSS | The strongest integration. Main site is `X-Frame-Options: SAMEORIGIN`, but `/embed/` and `youtube-nocookie.com/embed/` send no framing headers at all, so playback is real and in-app. Channel uploads come from the public Atom feed. Anonymous search needs the Data API v3 key, which would put a quota on a server operator, so search opens youtube.com. Comments have no anonymous endpoint. |
+| **TikTok** | ✅ player | ❌ | ⚠️ hand-off | ⚠️ oEmbed metadata | `tiktok.com/player/v1/{id}` and `/embed/v2/{id}` send no framing headers. oEmbed is `Access-Control-Allow-Origin: *`. Main site blocks framing via `frame-ancestors tea-va.bytedance.net www.tiktok.com`. No anonymous feed or search endpoint exists. |
+| **Facebook** | ✅ video, ✅ page | ❌ | ⚠️ hand-off | ✅ page plugin | The only platform whose *plugin* surface still frames: `plugins/video.php` and `plugins/page.php` are clean, and `graph.facebook.com/oembed_video` is CORS-open. `plugins/post.php` returns 400 + `X-Frame-Options: DENY`, so posts do not embed. Bare facebook.com returns 400 to non-browser clients. |
+| **X (Twitter)** | ⚠️ metadata only | ❌ | ⚠️ hand-off | ❌ | `x.com` sends `X-Frame-Options: SAMEORIGIN` and `frame-ancestors 'self' https://x.com`. oEmbed at `publish.twitter.com/oembed` returns post HTML for real status IDs, but nothing in it is embeddable as a live tweet feed. No anonymous search API has existed since the 2023 API change. |
+| **Reddit** | ❌ | ✅ * | ✅ * | ✅ * | Reddit refuses to be framed (`SAMEORIGIN`). Its `.json` and `.rss` endpoints are the legitimate anonymous read path and OJBS uses them — see the note below, because whether they answer depends on **where the server runs**. |
+| **Pinterest** | ❌ | ❌ | ⚠️ hand-off | ❌ | `X-Frame-Options: SAMEORIGIN` plus `frame-ancestors 'self'`. `/oembed.json` works and returns real JSON, but sends no CORS header, so it must be fetched server-side — which is exactly what OJBS's proxy does. |
+| **Instagram** | ❌ | ❌ | ⚠️ hand-off | ❌ | The hardest block: `X-Frame-Options: DENY` on the site **and** on `/p/{code}/embed/` and `/reel/{code}/embed/`. The legacy `api.instagram.com/oembed` now returns an HTML login page instead of JSON. Nothing is embeddable, so OJBS hands off. |
+
+`*` Reddit: the endpoint is public and unauthenticated, but Reddit rate-limits and IP-blocks
+**anonymous** traffic from datacentre ranges. From a laptop on a home connection it answers
+normally; from a cloud VM it may return `403` or `429`. OJBS detects this and tells you so
+rather than showing an empty page. This is a hosting-environment constraint, not a bug, and
+it is the single most likely thing to look broken on first deploy — see
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#reddit-and-datacentre-ip-blocks).
+
+---
+
+## What you can actually do
+
+**Browsing**
+- A real tab strip: open, close, switch, and each tab keeps its own back/forward stack.
+- An address bar that accepts a full URL, a bare domain, `r/subreddit`, `@channel`,
+  `yt:VIDEOID`, `tt:VIDEOID`, or an `ojbs://` route.
+- Back, forward, reload.
+- Bookmarks and history, stored locally, with per-entry delete and a one-click clear.
+- Dark and light themes; the choice is remembered.
+- Responsive down to phone width; keyboard shortcuts for everything common.
+- Deep-linkable routes, so any tab is a URL you can share or bookmark.
+
+**Content**
+- Watch YouTube videos and Shorts in-app, with real title and channel metadata.
+- Watch TikTok videos in-app via the official player.
+- Watch Facebook videos and show a Facebook page in-app.
+- Browse any Reddit community's hot/new/top/rising listing as cards, when Reddit answers.
+- Browse a YouTube channel's recent uploads, with thumbnails that open in-app.
+- Pull metadata cards for X posts and Pinterest pins.
+- Jump to any platform's own search with one click, with the query pre-filled.
+
+**Anonymous by construction**
+- No account, no email, no login form anywhere in the product.
+- The server never accepts, stores, proxies or logs a third-party password, cookie, or
+  session token. It sends no cookies upstream, and it discards the client's `Cookie` header.
+- Your tabs, history and bookmarks live only in your browser's `localStorage` — nothing is
+  sent to the server, because the server has no endpoint to receive it.
+- Query strings are never written to the request log.
+- No analytics, no telemetry, no third-party scripts, no fonts or CDNs. The app loads four
+  files, all from its own origin.
+
+---
+
+## Architecture
+
+```
+   browser
+   ├── app/index.html      shell markup
+   ├── app/styles.css      design tokens, dark + light
+   └── app/app.js          router · tabs · history · bookmarks · renderers
+         │
+         │  same-origin JSON, credentials: 'omit'
+         ▼
+   server.py  (Python 3, stdlib only, ThreadingHTTPServer)
+         │
+         │  allowlisted host + path regex, no redirects followed
+         ▼
+   platform public endpoints
+     ├── oEmbed      youtube · tiktok · pinterest · twitter · facebook graph
+     ├── Atom/RSS    youtube channel · reddit listings
+     └── JSON        reddit listings
+   + <iframe> embeds   youtube / tiktok player / facebook plugins
+```
+
+The front end never talks to a platform directly except through an `<iframe>` the platform
+itself published for that purpose. Everything else goes through `server.py`, which is not a
+general-purpose proxy: it holds an allowlist of `(host, path-regex)` pairs and refuses
+anything that does not match. There is no `?url=` parameter that will fetch an arbitrary
+address. See [docs/SECURITY.md](docs/SECURITY.md) for the full threat model.
+
+Full design notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+---
+
+## Quick start
+
+Requires **Python 3.9 or newer**. Nothing else. No `pip install`, no `npm install`, no
+build step.
+
+```bash
+git clone https://github.com/thansagak-pixel/ojbs.git
+cd ojbs
+python server.py
+```
+
+Open <http://127.0.0.1:8000>.
+
+Windows PowerShell, if `python` is not the command you use:
+
+```powershell
+py server.py
+```
+
+### Configuration
+
+All configuration is environment variables. Every one has a working default.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `HOST` | `0.0.0.0` | Bind address. Use `127.0.0.1` to accept only local connections. |
+| `PORT` | `8000` | Bind port. Most PaaS platforms inject their own, see the deployment doc. |
+| `APP_DIR` | `./app` | Directory served as static files. |
+| `UPSTREAM_TIMEOUT` | `12` | Seconds allowed per upstream request. |
+| `MAX_UPSTREAM_BYTES` | `4194304` | Hard cap on a response body (4 MiB). |
+| `CACHE_TTL` | `300` | Seconds an upstream response is reused. |
+| `CACHE_MAX_ENTRIES` | `512` | In-memory cache entries before eviction. |
+| `RATE_LIMIT_PER_MIN` | `180` | Requests per client IP per minute. |
+| `VERSION` | `1.0.0` | Reported by `/api/health`. |
+
+```bash
+PORT=3000 HOST=127.0.0.1 RATE_LIMIT_PER_MIN=60 python server.py
+```
+
+### Tests
+
+```bash
+python tests/smoke_test.py
+```
+
+Boots the real handler on `127.0.0.1:8731`, exercises every route including the negative
+ones (unknown host, unknown feed type, path traversal), and writes `tests/test_server.txt`.
+A Reddit row reporting `424` is an expected environment result, not a failure — see the
+Reddit note above.
+
+---
+
+## Deployment
+
+```bash
+docker build -t ojbs .
+docker run -p 8000:8000 ojbs
+```
+
+A `Dockerfile` and a `Procfile` are included, so Render, Railway, Fly.io, and Heroku-style
+hosts work with no changes. Static host? Not suitable — the API needs the Python process.
+
+Full walkthrough with per-platform notes:
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
+---
+
+## API
+
+Every endpoint returns JSON. Errors are `{"ok": false, "error": "..."}` with a real HTTP
+status. Responses carry `Cache-Control: no-store` for errors and the configured TTL for
+successful upstream reads.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/health` | Liveness and version. |
+| `GET /api/capabilities` | Machine-readable version of the compatibility table. |
+| `GET /api/oembed?url=` | Normalised oEmbed metadata for a supported platform URL. |
+| `GET /api/feed?type=youtube&channel=UC…` | A channel's recent uploads. Accepts `@handle`, `channel/UC…`, `c/name`. |
+| `GET /api/feed?type=reddit&sub=&sort=` | A community's listing as Atom. `sort` ∈ hot, new, top, rising. |
+| `GET /api/reddit?sub=&sort=&limit=` | The same listing as JSON, with score and comment counts. |
+| `GET /api/channel?handle=` | Resolve a YouTube handle to a channel ID. |
+
+### Routes
+
+The address bar understands these. Anything else is treated as a search.
+
+| Input | Goes to |
+|---|---|
+| `ojbs://home` | Start page |
+| `ojbs://yt/VIDEOID` or `ojbs://youtube/VIDEOID` | YouTube player |
+| `ojbs://ytc/@handle` | YouTube channel |
+| `ojbs://tt/VIDEOID` or `ojbs://tiktok/VIDEOID` | TikTok player |
+| `ojbs://fb/<path>` | Facebook page or video |
+| `ojbs://rd/<sub>?sort=hot` | Reddit listing |
+| `ojbs://search?q=…` | Search hand-off |
+| `r/subreddit`, `@handle`, `yt:ID`, `tt:ID` | Shorthand |
+| any URL or bare domain | Routed by platform |
+
+---
+
+## Limitations, stated plainly
+
+1. **Platform sites cannot be framed.** `X-Frame-Options` and CSP `frame-ancestors` are
+   enforced by *your browser*, not by this app. OJBS cannot and will not defeat them.
+2. **Anonymous search is mostly not a thing.** YouTube, TikTok, Instagram, X and Pinterest
+   gate search behind an authenticated API. Where a keyless endpoint exists, OJBS uses it;
+   where it does not, search opens the platform with the query filled in. This is a real
+   downgrade from the original concept, and it is the honest ceiling.
+3. **Feeds are limited to what is published.** YouTube channels and Reddit communities
+   publish feed endpoints. Instagram, TikTok and Pinterest do not publish an anonymous
+   feed at all.
+4. **Comments are not available.** Every platform that has a comment API requires a token.
+5. **Reddit depends on where you deploy.** Datacentre IPs are commonly blocked for
+   anonymous reads. It works from residential connections, and the app says so when it
+   does not work.
+6. **No login state means no personalised anything.** No subscriptions, no algorithm
+   recommendations, no "for you". That is the point of the app, but it is also a real
+   functional difference from using the site.
+7. **oEmbed is metadata, not content.** A Pinterest card is a title and an image, not the
+   interactive pin. X is the same.
+8. **Upstream endpoints change without notice.** Platforms retire or gate these regularly.
+   The compatibility table records what was measured on the date in
+   [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md); re-run the probes there if something
+   stops working.
+
+---
+
+## Legal and terms of use
+
+OJBS uses only endpoints a platform publishes for public consumption — oEmbed, Atom/RSS, and
+the embed surfaces intended for third-party sites. It performs no authentication bypass, no
+CAPTCHA solving, no paywall circumvention, and no rate-limit evasion. It respects
+`robots.txt`-style access decisions by not attacking them: when a platform refuses, OJBS
+reports the refusal.
+
+It is your responsibility to comply with each platform's terms of service and with
+copyright law in your jurisdiction. OJBS displays content from the platform's own servers;
+it does not download, re-host, or redistribute media. If you operate a public instance, you
+are the operator of record for the traffic it generates.
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).

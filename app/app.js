@@ -1,0 +1,1211 @@
+/**
+ * OJBS — Open Social Browser
+ * Front-end shell. No build step. No dependencies.
+ *
+ * Security note
+ * -------------
+ * Everything rendered from upstream platforms is UNTRUSTED. This file never
+ * assigns upstream strings to innerHTML. All dynamic text goes through
+ * textContent, and all attributes are set explicitly.
+ */
+
+/* ------------------------------------------------------------------ state */
+
+var STORE_KEY = 'ojbs.state.v1';
+var MAX_HISTORY = 400;
+var MAX_RESULTS = 48;
+
+var state = {
+  theme: 'dark',
+  tabs: [],
+  activeId: null,
+  history: [],
+  bookmarks: [],
+  panel: 'history'
+};
+
+/* -------------------------------------------------------------- platforms */
+
+var PLATFORMS = {
+  youtube: { name: 'YouTube', color: '#ff0033', home: 'https://www.youtube.com' },
+  tiktok: { name: 'TikTok', color: '#25f4ee', home: 'https://www.tiktok.com' },
+  instagram: { name: 'Instagram', color: '#e1306c', home: 'https://www.instagram.com' },
+  facebook: { name: 'Facebook', color: '#1877f2', home: 'https://www.facebook.com' },
+  x: { name: 'X', color: '#8b98a5', home: 'https://x.com' },
+  reddit: { name: 'Reddit', color: '#ff4500', home: 'https://www.reddit.com' },
+  pinterest: { name: 'Pinterest', color: '#e60023', home: 'https://www.pinterest.com' }
+};
+
+/* --------------------------------------------------------------- helpers */
+
+function el(tag, props) {
+  var node = document.createElement(tag);
+  if (props) {
+    for (var key in props) {
+      if (!Object.prototype.hasOwnProperty.call(props, key)) continue;
+      var value = props[key];
+      if (value === null || value === undefined || value === false) continue;
+      if (key === 'text') { node.textContent = String(value); }
+      else if (key === 'class') { node.className = value; }
+      else if (key === 'html') { /* deliberately unsupported */ }
+      else if (key.indexOf('on') === 0 && typeof value === 'function') {
+        node.addEventListener(key.slice(2).toLowerCase(), value);
+      }
+      else { node.setAttribute(key, String(value)); }
+    }
+  }
+  var rest = Array.prototype.slice.call(arguments, 2);
+  rest.forEach(function (child) {
+    if (child === null || child === undefined || child === false) return;
+    if (Array.isArray(child)) { child.forEach(function (c) { if (c) node.appendChild(c); }); }
+    else if (typeof child === 'string' || typeof child === 'number') { node.appendChild(document.createTextNode(String(child))); }
+    else { node.appendChild(child); }
+  });
+  return node;
+}
+
+function icon(path) {
+  var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 20 20');
+  svg.setAttribute('aria-hidden', 'true');
+  var p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p.setAttribute('d', path);
+  svg.appendChild(p);
+  return svg;
+}
+
+function toast(message) {
+  var node = document.getElementById('toast');
+  node.textContent = message;
+  node.classList.add('is-on');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(function () { node.classList.remove('is-on'); }, 2600);
+}
+
+function host(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ''); }
+  catch (e) { return ''; }
+}
+
+function detectPlatform(url) {
+  var h = host(url);
+  if (!h) return null;
+  if (/(^|\.)youtube\.com$/.test(h) || h === 'youtu.be') return 'youtube';
+  if (/(^|\.)tiktok\.com$/.test(h)) return 'tiktok';
+  if (/(^|\.)instagram\.com$/.test(h)) return 'instagram';
+  if (/(^|\.)facebook\.com$/.test(h) || h === 'fb.watch') return 'facebook';
+  if (h === 'x.com' || /(^|\.)twitter\.com$/.test(h)) return 'x';
+  if (/(^|\.)reddit\.com$/.test(h) || h === 'redd.it') return 'reddit';
+  if (/(^|\.)pinterest\.com$/.test(h) || h === 'pin.it') return 'pinterest';
+  return null;
+}
+
+function timeAgo(iso) {
+  var t = Date.parse(iso);
+  if (isNaN(t)) return '';
+  var diff = Math.max(0, Date.now() - t);
+  var mins = Math.floor(diff / 60000);
+  if (mins < 1) return 'just now';
+  if (mins < 60) return mins + 'm ago';
+  var hrs = Math.floor(mins / 60);
+  if (hrs < 24) return hrs + 'h ago';
+  var days = Math.floor(hrs / 24);
+  if (days < 30) return days + 'd ago';
+  var months = Math.floor(days / 30);
+  if (months < 12) return months + 'mo ago';
+  return Math.floor(months / 12) + 'y ago';
+}
+
+/* ------------------------------------------------------------ persistence */
+
+function save() {
+  try {
+    var slim = {
+      theme: state.theme,
+      history: state.history.slice(0, MAX_HISTORY),
+      bookmarks: state.bookmarks,
+      tabs: state.tabs.map(function (t) {
+        return { id: t.id, title: t.title, input: t.input, platform: t.platform };
+      }),
+      activeId: state.activeId
+    };
+    localStorage.setItem(STORE_KEY, JSON.stringify(slim));
+  } catch (e) { /* storage may be full or blocked; the app still works */ }
+}
+
+function load() {
+  try {
+    var raw = localStorage.getItem(STORE_KEY);
+    if (!raw) return false;
+    var data = JSON.parse(raw);
+    if (data.theme) state.theme = data.theme;
+    if (Array.isArray(data.history)) state.history = data.history.slice(0, MAX_HISTORY);
+    if (Array.isArray(data.bookmarks)) state.bookmarks = data.bookmarks;
+    if (Array.isArray(data.tabs) && data.tabs.length) {
+      state.tabs = data.tabs.map(function (t) {
+        return {
+          id: t.id, title: t.title, input: t.input || 'ojbs://home',
+          platform: t.platform || null, stack: [], index: -1, route: null
+        };
+      });
+      state.activeId = data.activeId && state.tabs.some(function (t) { return t.id === state.activeId; })
+        ? data.activeId : state.tabs[0].id;
+    }
+    return true;
+  } catch (e) { return false; }
+}
+
+/* ------------------------------------------------------------------ tabs */
+
+var tabSeq = 0;
+
+function newTab(input, activate) {
+  var tab = {
+    id: 'tab' + (++tabSeq) + Math.random().toString(36).slice(2, 6),
+    input: input || 'ojbs://home',
+    title: 'New tab',
+    platform: null,
+    stack: [],
+    index: -1,
+    route: null
+  };
+  state.tabs.push(tab);
+  if (activate !== false) state.activeId = tab.id;
+  return tab;
+}
+
+function activeTab() {
+  for (var i = 0; i < state.tabs.length; i++) {
+    if (state.tabs[i].id === state.activeId) return state.tabs[i];
+  }
+  return state.tabs[0] || null;
+}
+
+function closeTab(id) {
+  var idx = state.tabs.findIndex(function (t) { return t.id === id; });
+  if (idx < 0) return;
+  state.tabs.splice(idx, 1);
+  if (!state.tabs.length) newTab('ojbs://home', true);
+  if (state.activeId === id) {
+    var next = state.tabs[Math.min(idx, state.tabs.length - 1)];
+    state.activeId = next.id;
+  }
+  renderTabs();
+  renderActive(true);
+  save();
+}
+
+/* ---------------------------------------------------------------- router */
+
+var OJBS_PREFIX = 'ojbs://';
+
+// Verbose aliases so hand-typed and pasted ojbs:// URLs are forgiving.
+var HEAD_ALIAS = {
+  home: 'home', newtab: 'home', start: 'home',
+  search: 'search', s: 'search', q: 'search',
+  yt: 'yt', youtube: 'yt', video: 'yt', v: 'yt',
+  ytc: 'ytc', channel: 'ytc', ytchannel: 'ytc', c: 'ytc',
+  tt: 'tt', tiktok: 'tt',
+  rd: 'rd', reddit: 'rd', r: 'rd',
+  fb: 'fb', facebook: 'fb',
+  ig: 'ig', instagram: 'ig',
+  pin: 'pin', pinterest: 'pin',
+  x: 'x', twitter: 'x',
+  site: 'site', blocked: 'site'
+};
+
+function parseInput(raw) {
+  var input = String(raw || '').trim();
+  if (!input) return { kind: 'home' };
+
+  if (input.indexOf(OJBS_PREFIX) === 0) {
+    var rest = input.slice(OJBS_PREFIX.length);
+    var qIdx = rest.indexOf('?');
+    var path = qIdx >= 0 ? rest.slice(0, qIdx) : rest;
+    var qs = new URLSearchParams(qIdx >= 0 ? rest.slice(qIdx + 1) : '');
+    var parts = path.split('/').filter(Boolean);
+    var head = HEAD_ALIAS[(parts[0] || 'home').toLowerCase()] || 'home';
+
+    if (head === 'home') return { kind: 'home' };
+    if (head === 'search') {
+      return { kind: 'search', q: qs.get('q') || decodeURIComponent(parts.slice(1).join('/') || '') };
+    }
+    if (head === 'yt') return { kind: 'ytvideo', id: parts[1] || '' };
+    if (head === 'ytc') {
+      return { kind: 'ytchannel', channel: decodeURIComponent(parts.slice(1).join('/') || '') };
+    }
+    if (head === 'tt') return { kind: 'tiktok', id: parts[1] || '' };
+    if (head === 'fb') {
+      return { kind: 'facebook', target: decodeURIComponent(parts.slice(1).join('/') || '') };
+    }
+    if (head === 'rd') {
+      var segs = parts.slice(1);
+      if (segs[0] && segs[0].toLowerCase() === 'r') segs = segs.slice(1);
+      return {
+        kind: 'reddit',
+        sub: decodeURIComponent(segs[0] || 'popular'),
+        sort: (qs.get('sort') || segs[1] || 'hot').toLowerCase()
+      };
+    }
+    if (head === 'site') return { kind: 'blocked', url: decodeURIComponent(parts.slice(1).join('/')) };
+    if (head === 'ig' || head === 'pin' || head === 'x') {
+      var hostOf = { ig: 'instagram.com', pin: 'pinterest.com', x: 'x.com' };
+      var tail = parts.slice(1).join('/');
+      return { kind: 'blocked', url: 'https://' + hostOf[head] + '/' + tail };
+    }
+  }
+
+  // Shorthand nicknames.
+  var lower = input.toLowerCase();
+  if (lower === 'home' || lower === 'newtab') return { kind: 'home' };
+
+  // r/subreddit
+  var rd = input.match(/^(?:r\/|\/r\/)([A-Za-z0-9_+]{1,64})\/?(\w+)?$/);
+  if (rd) return { kind: 'reddit', sub: rd[1], sort: (rd[2] || 'hot').toLowerCase() };
+
+  // @handle -> youtube channel
+  if (/^@[A-Za-z0-9_.\-]{1,64}$/.test(input)) return { kind: 'ytchannel', channel: input };
+
+  // yt:VIDEOID  /  tt:VIDEOID
+  var yt = input.match(/^yt:([A-Za-z0-9_\-]{6,32})$/i);
+  if (yt) return { kind: 'ytvideo', id: yt[1] };
+  var tt = input.match(/^tt:([0-9]{6,25})$/i);
+  if (tt) return { kind: 'tiktok', id: tt[1] };
+  var ch = input.match(/^(?:ytc|channel):(.+)$/i);
+  if (ch) return { kind: 'ytchannel', channel: ch[1].trim() };
+
+  // Absolute URL.
+  if (/^https?:\/\//i.test(input)) return routeForUrl(input);
+
+  // Bare domain-ish string.
+  if (/^[a-z0-9][a-z0-9\-.]*\.[a-z]{2,}(\/|$)/i.test(input)) return routeForUrl('https://' + input);
+
+  return { kind: 'search', q: input };
+}
+
+function routeForUrl(url) {
+  var platform = detectPlatform(url);
+  var u;
+  try { u = new URL(url); } catch (e) { return { kind: 'search', q: url }; }
+
+  if (platform === 'youtube') {
+    if (u.hostname === 'youtu.be') {
+      var v1 = u.pathname.split('/').filter(Boolean)[0];
+      if (v1) return { kind: 'ytvideo', id: v1 };
+    }
+    var v = u.searchParams.get('v');
+    if (v) return { kind: 'ytvideo', id: v };
+    var shorts = u.pathname.match(/^\/shorts\/([A-Za-z0-9_\-]{6,32})/);
+    if (shorts) return { kind: 'ytvideo', id: shorts[1] };
+    var live = u.pathname.match(/^\/live\/([A-Za-z0-9_\-]{6,32})/);
+    if (live) return { kind: 'ytvideo', id: live[1] };
+    var chPath = u.pathname.match(/^\/(@[A-Za-z0-9_.\-]+|c\/[A-Za-z0-9_.\-]+|channel\/UC[A-Za-z0-9_\-]+)/);
+    if (chPath) return { kind: 'ytchannel', channel: chPath[1] };
+    return { kind: 'blocked', url: url, platform: 'youtube' };
+  }
+
+  if (platform === 'tiktok') {
+    var tv = u.pathname.match(/\/video\/([0-9]{6,25})/);
+    if (tv) return { kind: 'tiktok', id: tv[1] };
+    return { kind: 'blocked', url: url, platform: 'tiktok' };
+  }
+
+  if (platform === 'reddit') {
+    var rs = u.pathname.match(/^\/r\/([A-Za-z0-9_+]+)/);
+    if (rs) {
+      var sort = 'hot';
+      var seg = u.pathname.split('/').filter(Boolean);
+      if (seg[2] && /^(hot|new|top|rising)$/.test(seg[2])) sort = seg[2];
+      return { kind: 'reddit', sub: rs[1], sort: sort };
+    }
+    return { kind: 'blocked', url: url, platform: 'reddit' };
+  }
+
+  if (platform === 'pinterest') {
+    var pin = u.pathname.match(/\/pin\/([0-9]{6,30})/);
+    if (pin) return { kind: 'oembed', url: url, platform: 'pinterest' };
+    return { kind: 'blocked', url: url, platform: 'pinterest' };
+  }
+
+  if (platform === 'facebook') {
+    var fbPath = u.pathname.replace(/^\//, '');
+    if (fbPath) return { kind: 'facebook', target: 'https://www.facebook.com/' + fbPath.split('?')[0] };
+    return { kind: 'blocked', url: url, platform: 'facebook' };
+  }
+
+  if (platform === 'x' || platform === 'instagram') {
+    return { kind: 'oembed', url: url, platform: platform };
+  }
+
+  return { kind: 'blocked', url: url, platform: null };
+}
+
+function routeToInput(route) {
+  if (!route) return 'ojbs://home';
+  switch (route.kind) {
+    case 'home': return 'ojbs://home';
+    case 'search': return 'ojbs://search?q=' + encodeURIComponent(route.q);
+    case 'ytvideo': return 'ojbs://yt/' + route.id;
+    case 'ytchannel': return 'ojbs://ytc/' + encodeURIComponent(route.channel);
+    case 'tiktok': return 'ojbs://tt/' + route.id;
+    case 'facebook': return 'ojbs://fb/' + encodeURIComponent(route.target);
+    case 'reddit': return 'ojbs://rd/' + encodeURIComponent(route.sub) + '?sort=' + route.sort;
+    case 'oembed': return route.url;
+    case 'blocked': return route.url || 'ojbs://home';
+    default: return 'ojbs://home';
+  }
+}
+
+function navigate(input, options) {
+  var opts = options || {};
+  var tab = activeTab();
+  if (!tab) { tab = newTab(input, true); }
+  var route = parseInput(input);
+
+  if (!opts.replace) {
+    tab.stack = tab.stack.slice(0, tab.index + 1);
+    tab.stack.push(input);
+    tab.index = tab.stack.length - 1;
+  }
+  tab.input = input;
+  tab.route = route;
+  tab.platform = route.platform || detectPlatform(route.url || '') || (route.kind === 'ytvideo' || route.kind === 'ytchannel' ? 'youtube' : null);
+
+  renderActive(true);
+  renderTabs();
+  pushHistory(input, route);
+  save();
+}
+
+function pushHistory(input, route) {
+  if (input === 'ojbs://home') return;
+  var last = state.history[0];
+  if (last && last.input === input && Date.now() - last.at < 8000) return;
+  state.history.unshift({ input: input, title: titleFor(route, input), at: Date.now() });
+  if (state.history.length > MAX_HISTORY) state.history.length = MAX_HISTORY;
+}
+
+function titleFor(route, fallback) {
+  if (!route) return fallback || 'Untitled';
+  switch (route.kind) {
+    case 'home': return 'New tab';
+    case 'search': return 'Search: ' + route.q;
+    case 'ytvideo': return 'YouTube · ' + route.id;
+    case 'ytchannel': return 'YouTube channel · ' + route.channel;
+    case 'tiktok': return 'TikTok · ' + route.id;
+    case 'facebook': return 'Facebook · ' + (route.target || '').replace('https://www.facebook.com/', '');
+    case 'reddit': return 'r/' + route.sub;
+    case 'oembed': return 'Post · ' + host(route.url || '');
+    case 'blocked': return host(route.url || '') || 'Open externally';
+    default: return fallback || 'Untitled';
+  }
+}
+
+/* ------------------------------------------------------------- rendering */
+
+var viewport, tabsEl, addressEl, backBtn, forwardBtn, bookmarkBtn, panelEl, panelBody;
+
+function renderTabs() {
+  tabsEl.textContent = '';
+  state.tabs.forEach(function (tab) {
+    var dot = el('span', { class: 'tab-favicon' });
+    var color = tab.platform && PLATFORMS[tab.platform] ? PLATFORMS[tab.platform].color : 'var(--text-faint)';
+    dot.style.background = color;
+
+    var close = el('button', {
+      class: 'tab-close',
+      'aria-label': 'Close tab',
+      onclick: function (ev) { ev.stopPropagation(); closeTab(tab.id); }
+    }, icon('M5 5l10 10M15 5L5 15'));
+
+    var node = el('div', {
+      class: 'tab' + (tab.id === state.activeId ? ' is-active' : ''),
+      role: 'tab',
+      tabindex: '0',
+      'aria-selected': tab.id === state.activeId ? 'true' : 'false',
+      onclick: function () { state.activeId = tab.id; renderTabs(); renderActive(true); save(); },
+      onkeydown: function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); state.activeId = tab.id; renderTabs(); renderActive(true); } }
+    }, dot, el('span', { class: 'tab-label', text: tab.title }), close);
+
+    tabsEl.appendChild(node);
+  });
+}
+
+// The "ojbs://" badge is decoration for an empty address bar. Once the field
+// holds a value the badge would read as a duplicated scheme, so it steps aside.
+function syncScheme() {
+  var badge = document.getElementById('omni-scheme');
+  if (badge) badge.style.display = addressEl.value ? 'none' : '';
+}
+
+function renderActive(showSpinner) {
+  var tab = activeTab();
+  if (!tab) return;
+
+  backBtn.disabled = tab.index <= 0;
+  forwardBtn.disabled = tab.index >= tab.stack.length - 1;
+
+  var url = routeToInput(tab.route);
+  if (document.activeElement !== addressEl) {
+    addressEl.value = url === 'ojbs://home' ? '' : url;
+    syncScheme();
+  }
+
+  // Provisional title from the route immediately, so a tab never keeps the
+  // previous page's label while a slower renderer is still fetching.
+  tab.title = titleFor(tab.route, tab.input);
+  renderTabs();
+
+  var saved = state.bookmarks.some(function (b) { return b.input === tab.input; });
+  bookmarkBtn.classList.toggle('is-on', saved);
+  bookmarkBtn.title = saved ? 'Remove bookmark' : 'Bookmark this page';
+
+  viewport.textContent = '';
+  if (showSpinner) {
+    var wrap = el('div');
+    wrap.appendChild(el('div', { class: 'spinner' }));
+    viewport.appendChild(wrap);
+  }
+
+  var route = tab.route || { kind: 'home' };
+  var render = RENDERERS[route.kind] || RENDERERS.home;
+  var result;
+  try {
+    result = render(route, tab);
+  } catch (err) {
+    result = Promise.resolve(renderError(err));
+  }
+  Promise.resolve(result).then(function (node) {
+    var current = activeTab();
+    if (!current || current.id !== tab.id) return;
+    viewport.textContent = '';
+    viewport.appendChild(node);
+    viewport.scrollTop = 0;
+    var t = node.getAttribute('data-title');
+    if (t) { tab.title = t; renderTabs(); save(); }
+  }).catch(function (err) {
+    viewport.textContent = '';
+    viewport.appendChild(renderError(err));
+  });
+}
+
+function renderError(err) {
+  return page([
+    el('div', { class: 'notice blocked' },
+      el('h3', { text: 'Something went wrong rendering this view' }),
+      el('p', { text: String(err && err.message ? err.message : err) }))
+  ]);
+}
+
+function page(children, narrow) {
+  var p = el('div', { class: 'page' + (narrow ? ' narrow' : '') });
+  children.forEach(function (c) { if (c) p.appendChild(c); });
+  return p;
+}
+
+function notice(kind, title, body, actions) {
+  var box = el('div', { class: 'notice ' + kind }, el('h3', { text: title }), el('p', { text: body }));
+  if (actions && actions.length) {
+    var row = el('div', { class: 'actions' });
+    actions.forEach(function (a) { row.appendChild(a); });
+    box.appendChild(row);
+  }
+  return box;
+}
+
+function externalBtn(url, label) {
+  return el('a', {
+    class: 'btn primary',
+    href: url,
+    target: '_blank',
+    rel: 'noopener noreferrer nofollow',
+    text: label || 'Open on the platform'
+  });
+}
+
+function copyBtn(url) {
+  return el('button', {
+    class: 'btn',
+    text: 'Copy link',
+    onclick: function () {
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(url).then(function () { toast('Link copied'); },
+          function () { toast('Copy blocked by the browser'); });
+      } else { toast('Clipboard is unavailable'); }
+    }
+  });
+}
+
+function apiGet(path) {
+  return fetch(path, { headers: { 'Accept': 'application/json' }, credentials: 'omit' })
+    .then(function (res) {
+      return res.json().catch(function () { return { ok: false, error: 'HTTP ' + res.status }; })
+        .then(function (body) {
+          if (!res.ok || body.ok === false) {
+            var err = new Error(body.error || ('Request failed with HTTP ' + res.status));
+            err.status = res.status;
+            err.upstream = body.upstreamStatus;
+            throw err;
+          }
+          return body;
+        });
+    });
+}
+
+/* ------------------------------------------------------------- renderers */
+
+var RENDERERS = {};
+
+/* --- home ---------------------------------------------------------- */
+
+RENDERERS.home = function () {
+  var hero = el('section', { class: 'hero' },
+    el('h1', { text: 'Browse the public web of social media. No account.' }),
+    el('p', { class: 'lede', text: 'OJBS wraps the parts of each platform that are genuinely reachable without signing in. Where a platform refuses to be embedded, you get the public metadata plus a clean hand-off instead of a login wall.' })
+  );
+
+  var cards = Object.keys(PLATFORMS).map(function (key) {
+    var p = PLATFORMS[key];
+    var dot = el('span', { class: 'chip-dot' });
+    dot.style.background = p.color;
+    return el('button', {
+      class: 'card',
+      onclick: function () {
+        var probes = {
+          youtube: 'ojbs://ytc/UC_x5XG1OV2P6uZZ5FSM9Ttw',
+          tiktok: 'ojbs://tt/6718335390845095173',
+          facebook: 'ojbs://fb/' + encodeURIComponent('https://www.facebook.com/nasa'),
+          reddit: 'ojbs://rd/popular?sort=hot',
+          instagram: 'https://www.instagram.com/',
+          x: 'https://x.com/',
+          pinterest: 'https://www.pinterest.com/'
+        };
+        navigate(probes[key] || p.home);
+      }
+    },
+      el('div', { class: 'card-title' }, dot, p.name),
+      el('div', { class: 'card-sub', text: CAPABILITY_LABEL[key] || '' })
+    );
+  });
+
+  var quick = el('div', { class: 'grid platforms' }, cards);
+
+  var form = el('form', {
+    class: 'field',
+    onsubmit: function (ev) { ev.preventDefault(); open(VALUE); }
+  });
+  var input = el('input', { type: 'text', placeholder: 'r/technology', 'aria-label': 'Jump to a subreddit or channel' });
+  form.appendChild(input);
+  form.appendChild(el('button', { class: 'btn', type: 'submit', text: 'Open' }));
+
+  var VALUE = '';
+  input.addEventListener('input', function () { VALUE = input.value; });
+
+  return page([
+    hero,
+    el('h2', { text: 'Platforms' }),
+    quick,
+    el('div', { class: 'notice partial' },
+      el('h3', { text: 'How this actually works' }),
+      el('p', { text: 'Embedding was measured live, not assumed. YouTube videos, YouTube Shorts, TikTok videos, and Facebook video/page plugins send no X-Frame-Options and no frame-ancestors directive, so they render inside the tab. Instagram, X, Reddit, and Pinterest send DENY or SAMEORIGIN, so the tab shows their public metadata and hands off to the original page.' }),
+      el('p', { text: 'No authentication, CAPTCHA, paywall, or access control is bypassed anywhere in this app.' })),
+    el('h2', { text: 'Jump straight to something' }),
+    form
+  ]);
+};
+
+var CAPABILITY_LABEL = {
+  youtube: 'Video + Shorts embed · channel feeds',
+  tiktok: 'Video embed via official player',
+  instagram: 'Metadata only · embedding blocked',
+  facebook: 'Video + page plugin embed',
+  x: 'Metadata only · embedding blocked',
+  reddit: 'Public feed + metadata',
+  pinterest: 'Metadata only · embedding blocked'
+};
+
+/* --- youtube video -------------------------------------------------- */
+
+RENDERERS.ytvideo = function (route) {
+  var id = route.id;
+  if (!/^[A-Za-z0-9_\-]{6,32}$/.test(id)) {
+    return page([notice('blocked', 'That is not a valid video ID', 'YouTube IDs are 11 characters of letters, digits, hyphens, and underscores.')]);
+  }
+
+  var root = el('div');
+  root.setAttribute('data-title', 'YouTube · ' + id);
+
+  var bar = el('div', { class: 'frame-bar' },
+    el('span', { class: 'badge', text: 'Embedded' }),
+    el('span', { text: 'youtube.com · privacy-enhanced mode' }),
+    el('a', { href: 'https://www.youtube.com/watch?v=' + id, target: '_blank', rel: 'noopener noreferrer nofollow', text: 'Open on YouTube' })
+  );
+
+  var iframe = document.createElement('iframe');
+  iframe.className = 'embed';
+  iframe.src = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(id) + '?rel=0&modestbranding=1';
+  iframe.title = 'YouTube video player';
+  iframe.allow = 'accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen';
+  iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+  iframe.loading = 'eager';
+
+  var wrap = el('div', { class: 'frame-wrap' }, bar, iframe);
+  root.appendChild(wrap);
+
+  apiGet('/api/oembed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id))
+    .then(function (meta) {
+      if (meta.title) {
+        bar.children[1].textContent = meta.author ? meta.author + ' · youtube.com' : 'youtube.com';
+        var t = activeTab();
+        if (t) { t.title = (meta.author ? meta.author : 'YouTube') + ' · ' + meta.title.slice(0, 20); renderTabs(); }
+        root.setAttribute('data-title', meta.title);
+      }
+    })
+    .catch(function () { /* embed still works without metadata */ });
+
+  return root;
+};
+
+/* --- tiktok video --------------------------------------------------- */
+
+RENDERERS.tiktok = function (route) {
+  var id = route.id;
+  if (!/^[0-9]{6,25}$/.test(id)) {
+    return page([notice('blocked', 'That is not a valid TikTok video ID', 'TikTok video IDs are numeric. Paste a full video URL and it will be extracted.')]);
+  }
+
+  var bar = el('div', { class: 'frame-bar' },
+    el('span', { class: 'badge', text: 'Embedded' }),
+    el('span', { text: 'tiktok.com · official player' }),
+    el('a', { href: 'https://www.tiktok.com/@i/video/' + id, target: '_blank', rel: 'noopener noreferrer nofollow', text: 'Open on TikTok' })
+  );
+
+  var iframe = document.createElement('iframe');
+  iframe.className = 'embed';
+  iframe.src = 'https://www.tiktok.com/player/v1/' + encodeURIComponent(id) + '?autoplay=0&loop=0';
+  iframe.title = 'TikTok video player';
+  iframe.allow = 'encrypted-media; fullscreen; picture-in-picture';
+  iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+
+  var root = el('div', { class: 'frame-wrap' }, bar, iframe);
+  return root;
+};
+
+/* --- facebook plugin ------------------------------------------------ */
+
+RENDERERS.facebook = function (route) {
+  var target = route.target || '';
+  if (target.indexOf('https://www.facebook.com/') !== 0) {
+    return page([notice('blocked', 'Provide a full Facebook page or video URL', 'The plugin needs a canonical facebook.com URL.')]);
+  }
+
+  var encoded = encodeURIComponent(target);
+  var isVideo = /\/videos\/|\/watch\/|v=/.test(target);
+
+  var bar = el('div', { class: 'frame-bar' },
+    el('span', { class: 'badge', text: 'Embedded' }),
+    el('span', { text: 'facebook.com · official plugin' }),
+    el('a', { href: target, target: '_blank', rel: 'noopener noreferrer nofollow', text: 'Open on Facebook' })
+  );
+
+  var iframe = document.createElement('iframe');
+  iframe.className = 'embed';
+  iframe.src = isVideo
+    ? 'https://www.facebook.com/plugins/video.php?href=' + encoded + '&show_text=false'
+    : 'https://www.facebook.com/plugins/page.php?href=' + encoded + '&tabs=timeline&small_header=true&adapt_container_width=true&hide_cover=false';
+  iframe.title = 'Facebook plugin';
+  iframe.allow = 'encrypted-media; fullscreen; picture-in-picture';
+  iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+  iframe.style.background = '#fff';
+
+  return el('div', { class: 'frame-wrap' }, bar, iframe);
+};
+
+/* --- reddit feed ---------------------------------------------------- */
+
+RENDERERS.reddit = function (route) {
+  var sub = route.sub || 'popular';
+  var sort = route.sort || 'hot';
+
+  var sortSelect = el('select', { 'aria-label': 'Sort order' },
+    ['hot', 'new', 'top', 'rising'].map(function (s) {
+      var o = el('option', { value: s, text: s });
+      if (s === sort) o.selected = true;
+      return o;
+    })
+  );
+  sortSelect.addEventListener('change', function () {
+    navigate('ojbs://rd/' + encodeURIComponent(sub) + '?sort=' + sortSelect.value);
+  });
+
+  var root = el('div');
+  root.appendChild(page([
+    el('h1', { text: 'r/' + sub }),
+    el('div', { class: 'field' }, sortSelect,
+      el('a', { class: 'btn', href: 'https://www.reddit.com/r/' + encodeURIComponent(sub) + '/', target: '_blank', rel: 'noopener noreferrer nofollow', text: 'Open on Reddit' })),
+    el('div', { class: 'spinner' })
+  ], false));
+
+  var container = root.firstChild;
+
+  var load = apiGet('/api/reddit?sub=' + encodeURIComponent(sub) + '&sort=' + encodeURIComponent(sort) + '&limit=40')
+    .catch(function (primaryError) {
+      return apiGet('/api/feed?type=reddit&sub=' + encodeURIComponent(sub) + '&sort=' + encodeURIComponent(sort))
+        .catch(function () { throw primaryError; });
+    });
+
+  load.then(function (doc) {
+    var spinner = container.querySelector('.spinner');
+    if (spinner) spinner.remove();
+    var items = (doc.items || []).filter(function (i) { return i.title; });
+    if (!items.length) {
+      container.appendChild(notice('partial', 'No items came back', 'The feed returned an empty document. Reddit throttles anonymous readers per source address.'));
+      return;
+    }
+    container.appendChild(el('p', { class: 'muted', text: items.length + ' posts · refreshed ' + new Date().toLocaleTimeString() }));
+    container.appendChild(el('div', { class: 'grid results' }, items.map(redditCard)));
+    container.appendChild(notice('ok', 'Read-only view', 'This list is Reddit public data. Voting, commenting, and saving need a Reddit account and are deliberately not implemented here.'));
+  }).catch(function (err) {
+    var spinner = container.querySelector('.spinner');
+    if (spinner) spinner.remove();
+    container.appendChild(notice('blocked', 'Reddit refused the anonymous request',
+      'Upstream said: ' + err.message + (err.upstream ? ' (HTTP ' + err.upstream + ')' : '') +
+      '. Reddit rate-limits anonymous JSON and RSS per source IP address, which is common on shared hosting.',
+      [externalBtn('https://www.reddit.com/r/' + encodeURIComponent(sub) + '/', 'Read r/' + sub + ' on Reddit')]));
+  });
+
+  return root;
+};
+
+function redditCard(item) {
+  var body = el('div', { class: 'result-body' },
+    el('div', { class: 'result-title', text: item.title }),
+    el('div', { class: 'result-meta' },
+      el('span', { text: 'u/' + (item.author || 'unknown') }),
+      item.score !== undefined ? el('span', { text: item.score + ' points' }) : null,
+      item.comments !== undefined ? el('span', { text: item.comments + ' comments' }) : null,
+      el('span', { text: timeAgo(item.published) })
+    )
+  );
+
+  var thumb = null;
+  if (item.thumbnail) {
+    thumb = el('img', { class: 'result-thumb', src: item.thumbnail, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
+    thumb.addEventListener('error', function () { thumb.replaceWith(placeholderThumb()); });
+  } else {
+    thumb = placeholderThumb();
+  }
+
+  return el('a', {
+    class: 'result',
+    href: item.link || ('https://www.reddit.com/r/' + item.subreddit),
+    target: '_blank',
+    rel: 'noopener noreferrer nofollow'
+  }, thumb, body);
+}
+
+function placeholderThumb() {
+  return el('div', { class: 'result-thumb placeholder', text: 'no preview' });
+}
+
+/* --- youtube channel feed ------------------------------------------- */
+
+RENDERERS.ytchannel = function (route) {
+  var channel = route.channel || '';
+  var root = el('div');
+
+  if (/^UC[A-Za-z0-9_\-]{20,24}$/.test(channel)) {
+    renderChannelFeed(root, channel, channel);
+  } else {
+    root.appendChild(page([
+      el('h1', { text: 'Resolving ' + channel }),
+      el('div', { class: 'spinner' })
+    ]));
+    apiGet('/api/channel?handle=' + encodeURIComponent(channel))
+      .then(function (res) {
+        root.textContent = '';
+        renderChannelFeed(root, res.channelId, channel);
+      })
+      .catch(function (err) {
+        root.textContent = '';
+        root.appendChild(page([
+          el('h1', { text: 'Could not resolve that channel' }),
+          notice('blocked', err.message, 'Paste the channel ID directly (it starts with UC) instead of the handle.', [
+            externalBtn('https://www.youtube.com/' + channel.replace(/^@?/, '@'), 'Open the channel on YouTube')
+          ])
+        ]));
+      });
+  }
+  return root;
+};
+
+function renderChannelFeed(root, channelId, label) {
+  var container = page([
+    el('h1', { text: 'Channel feed' }),
+    el('p', { class: 'muted', text: channelId }),
+    el('div', { class: 'actions' },
+      el('a', { class: 'btn', href: 'https://www.youtube.com/channel/' + channelId, target: '_blank', rel: 'noopener noreferrer nofollow', text: 'Open on YouTube' })),
+    el('div', { class: 'spinner' })
+  ], false);
+  root.appendChild(container);
+
+  apiGet('/api/feed?type=youtube&channel=' + encodeURIComponent(channelId))
+    .then(function (doc) {
+      var spinner = container.querySelector('.spinner');
+      if (spinner) spinner.remove();
+      var items = (doc.items || []).filter(function (i) { return i.videoId; });
+      container.appendChild(el('p', { class: 'muted', text: items.length + ' recent uploads · ' + (doc.title || '') }));
+      container.appendChild(el('div', { class: 'grid results' }, items.map(function (item) {
+        return el('a', {
+          class: 'result',
+          href: 'ojbs://yt/' + item.videoId,
+          onclick: function (ev) { ev.preventDefault(); navigate('ojbs://yt/' + item.videoId); }
+        },
+          item.thumbnail
+            ? el('img', { class: 'result-thumb', src: item.thumbnail, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' })
+            : placeholderThumb(),
+          el('div', { class: 'result-body' },
+            el('div', { class: 'result-title', text: item.title }),
+            el('div', { class: 'result-meta' },
+              el('span', { text: item.author || 'YouTube' }),
+              el('span', { text: timeAgo(item.published) })))
+        );
+      })));
+    })
+    .catch(function (err) {
+      var spinner = container.querySelector('.spinner');
+      if (spinner) spinner.remove();
+      container.appendChild(notice('blocked', 'YouTube did not return the feed', err.message, [
+        externalBtn('https://www.youtube.com/channel/' + channelId, 'Open on YouTube')
+      ]));
+    });
+}
+
+/* --- generic oEmbed metadata card ----------------------------------- */
+
+RENDERERS.oembed = function (route) {
+  var url = route.url || '';
+  var platform = route.platform || detectPlatform(url) || 'this platform';
+  var label = PLATFORMS[platform] ? PLATFORMS[platform].name : platform;
+
+  var container = page([
+    el('h1', { text: label + ' post' }),
+    el('p', { class: 'muted', text: url }),
+    el('div', { class: 'spinner' })
+  ], true);
+
+  apiGet('/api/oembed?url=' + encodeURIComponent(url))
+    .then(function (meta) {
+      container.textContent = '';
+      var block = el('div', { class: 'notice partial' },
+        el('h3', { text: label + ' will not render inside another site' }),
+        el('p', { text: 'Measured live: this domain sends X-Frame-Options: DENY or SAMEORIGIN (or a CSP frame-ancestors restriction). Embedding it would require stripping that header server-side, which violates the platform terms and is not something OJBS does.' }),
+        el('p', { text: 'What you get instead is the real public metadata the platform publishes through oEmbed, plus a direct hand-off.' })
+      );
+
+      var parts = [el('h1', { text: meta.title || label + ' post' })];
+      if (meta.author) parts.push(el('p', { text: 'by ' + meta.author }));
+      if (meta.thumbnail) {
+        parts.push(el('img', { class: 'result-thumb', src: meta.thumbnail, alt: '', referrerpolicy: 'no-referrer', style: 'max-width:520px;border-radius:12px;border:1px solid var(--line)' }));
+      }
+      parts.push(block);
+      parts.push(el('div', { class: 'actions' },
+        externalBtn(url, 'Open on ' + label),
+        copyBtn(url)));
+      parts.forEach(function (p) { container.appendChild(p); });
+      container.setAttribute('data-title', meta.title || label + ' post');
+    })
+    .catch(function (err) {
+      container.textContent = '';
+      container.appendChild(el('h1', { text: label + ' post' }));
+      container.appendChild(notice('blocked', 'No public metadata available',
+        'Upstream said: ' + err.message + (err.upstream ? ' (HTTP ' + err.upstream + ')' : '') +
+        '. The post may be private, deleted, or the platform has retired anonymous oEmbed.',
+        [externalBtn(url, 'Open on ' + label), copyBtn(url)]));
+    });
+
+  return container;
+};
+
+/* --- blocked / external --------------------------------------------- */
+
+RENDERERS.blocked = function (route) {
+  var url = route.url || '';
+  var platform = route.platform || detectPlatform(url);
+  var label = platform && PLATFORMS[platform] ? PLATFORMS[platform].name : (host(url) || 'that site');
+
+  var reason = platform === 'instagram'
+    ? 'Instagram sends X-Frame-Options: DENY on both the main site and the /embed/ paths. There is no anonymous API for feed or profile data since the Basic Display API was withdrawn for new apps.'
+    : platform === 'x'
+      ? 'X sends X-Frame-Options: SAMEORIGIN plus a frame-ancestors allowlist that names only x.com. Anonymous reads would need the paid API tier.'
+      : platform === 'pinterest'
+        ? 'Pinterest sends X-Frame-Options: SAMEORIGIN and a CSP frame-ancestors restriction naming only pinterest.com.'
+        : platform === 'reddit'
+          ? 'Reddit sends X-Frame-Options: SAMEORIGIN. The public JSON and RSS endpoints are also rate limited per source address.'
+          : platform === 'youtube'
+            ? 'YouTube sends X-Frame-Options: SAMEORIGIN on the main site. Only the /embed/ player path is framable, which OJBS uses for videos.'
+            : 'This site sends framing restrictions or is not a recognised platform.';
+
+  return page([
+    el('h1', { text: label + ' will not load inside a frame' }),
+    notice('blocked', 'Why', reason),
+    el('p', { class: 'muted', text: url }),
+    el('div', { class: 'actions' }, externalBtn(url, 'Open ' + label + ' in a new tab'), copyBtn(url))
+  ], true);
+};
+
+/* --- search --------------------------------------------------------- */
+
+RENDERERS.search = function (route) {
+  var q = (route.q || '').trim();
+  if (!q) return RENDERERS.home();
+
+  var enc = encodeURIComponent(q);
+  var looksLikeSub = /^[A-Za-z0-9_]{2,21}$/.test(q);
+
+  var targets = [
+    { name: 'YouTube', url: 'https://www.youtube.com/results?search_query=' + enc, note: 'No anonymous search API without a developer key' },
+    { name: 'Reddit', url: 'https://www.reddit.com/search/?q=' + enc, note: 'Search JSON is auth-gated; feed reads are not' },
+    { name: 'X', url: 'https://x.com/search?q=' + enc, note: 'Requires an X session' },
+    { name: 'TikTok', url: 'https://www.tiktok.com/search?q=' + enc, note: 'Requires a TikTok session for search' },
+    { name: 'Pinterest', url: 'https://www.pinterest.com/search/pins/?q=' + enc, note: 'Requires a Pinterest session for search' }
+  ];
+
+  var parts = [
+    el('h1', { text: 'Search: ' + q }),
+    el('p', { class: 'lede', text: 'OJBS does not scrape search result pages. None of these platforms expose an anonymous, terms-compliant search endpoint, so search is a hand-off. What OJBS does resolve directly is listed below.' })
+  ];
+
+  if (looksLikeSub) {
+    parts.push(el('div', { class: 'actions' },
+      el('button', {
+        class: 'btn primary',
+        text: 'Try r/' + q,
+        onclick: function () { navigate('ojbs://rd/' + encodeURIComponent(q) + '?sort=hot'); }
+      }),
+      el('button', {
+        class: 'btn',
+        text: 'Try @' + q + ' on YouTube',
+        onclick: function () { navigate('ojbs://ytc/' + encodeURIComponent('@' + q)); }
+      })));
+  }
+
+  var cards = targets.map(function (t) {
+    return el('a', {
+      class: 'card',
+      href: t.url,
+      target: '_blank',
+      rel: 'noopener noreferrer nofollow'
+    },
+      el('div', { class: 'card-title', text: t.name }),
+      el('div', { class: 'card-sub', text: t.note }));
+  });
+
+  parts.push(el('h2', { text: 'Open the search on the platform' }));
+  parts.push(el('div', { class: 'grid platforms' }, cards));
+  parts.push(notice('partial', 'What would make real search possible',
+    'A YouTube Data API v3 key, a Reddit OAuth app, or a licensed provider would each turn one row of this page into live in-app results. OJBS is structured so those can be dropped in without touching the shell.'));
+
+  return page(parts);
+};
+
+/* ------------------------------------------------------------- chrome UI */
+
+function open(input) {
+  navigate(input);
+  addressEl.blur();
+}
+
+function renderPanel() {
+  panelBody.textContent = '';
+  var list = state.panel === 'history' ? state.history : state.bookmarks;
+  if (!list.length) {
+    panelBody.appendChild(el('div', { class: 'empty', text: state.panel === 'history' ? 'Nothing here yet.' : 'No bookmarks yet. Hit the star in the toolbar.' }));
+    return;
+  }
+  list.forEach(function (entry, i) {
+    var main = el('div', { class: 'entry-main' },
+      el('div', { class: 'entry-title', text: entry.title || entry.input }),
+      el('div', { class: 'entry-sub', text: entry.input })
+    );
+    var del = el('button', {
+      class: 'entry-del',
+      'aria-label': 'Remove',
+      onclick: function (ev) {
+        ev.stopPropagation();
+        if (state.panel === 'history') state.history.splice(i, 1);
+        else state.bookmarks.splice(i, 1);
+        renderPanel(); save();
+      }
+    }, icon('M5 5l10 10M15 5L5 15'));
+
+    panelBody.appendChild(el('button', {
+      class: 'entry',
+      onclick: function () { open(entry.input); renderPanel(); }
+    }, main, del));
+  });
+}
+
+function toggleBookmark() {
+  var tab = activeTab();
+  if (!tab || tab.input === 'ojbs://home') { toast('Open a page first'); return; }
+  var idx = state.bookmarks.findIndex(function (b) { return b.input === tab.input; });
+  if (idx >= 0) {
+    state.bookmarks.splice(idx, 1);
+    toast('Bookmark removed');
+  } else {
+    state.bookmarks.unshift({ input: tab.input, title: tab.title, at: Date.now() });
+    toast('Bookmarked');
+  }
+  renderActive(false);
+  renderPanel();
+  save();
+}
+
+function applyTheme() {
+  document.documentElement.setAttribute('data-theme', state.theme);
+  document.querySelector('meta[name="color-scheme"]').setAttribute('content', state.theme);
+}
+
+/* ------------------------------------------------------------------ boot */
+
+function boot() {
+  viewport = document.getElementById('viewport');
+  tabsEl = document.getElementById('tabs');
+  addressEl = document.getElementById('address');
+  backBtn = document.getElementById('back');
+  forwardBtn = document.getElementById('forward');
+  bookmarkBtn = document.getElementById('bookmark-toggle');
+  panelEl = document.getElementById('panel');
+  panelBody = document.getElementById('panel-body');
+
+  var restored = load();
+  applyTheme();
+
+  if (!restored || !state.tabs.length) {
+    var t = newTab('ojbs://home', true);
+    t.route = { kind: 'home' };
+    t.stack = ['ojbs://home'];
+    t.index = 0;
+  } else {
+    state.tabs.forEach(function (tab) {
+      tab.route = parseInput(tab.input);
+      tab.stack = [tab.input];
+      tab.index = 0;
+    });
+  }
+
+  renderTabs();
+  renderActive(false);
+
+  addressEl.addEventListener('input', syncScheme);
+
+  document.getElementById('omnibox').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    if (addressEl.value.trim()) open(addressEl.value.trim());
+  });
+
+  document.getElementById('new-tab').addEventListener('click', function () {
+    var t = newTab('ojbs://home', true);
+    t.route = { kind: 'home' };
+    t.stack = ['ojbs://home'];
+    t.index = 0;
+    renderTabs(); renderActive(false); addressEl.focus(); save();
+  });
+
+  backBtn.addEventListener('click', function () {
+    var tab = activeTab();
+    if (!tab || tab.index <= 0) return;
+    tab.index -= 1;
+    tab.input = tab.stack[tab.index];
+    tab.route = parseInput(tab.input);
+    renderActive(true); renderTabs(); save();
+  });
+
+  forwardBtn.addEventListener('click', function () {
+    var tab = activeTab();
+    if (!tab || tab.index >= tab.stack.length - 1) return;
+    tab.index += 1;
+    tab.input = tab.stack[tab.index];
+    tab.route = parseInput(tab.input);
+    renderActive(true); renderTabs(); save();
+  });
+
+  document.getElementById('reload').addEventListener('click', function () {
+    renderActive(true);
+  });
+
+  bookmarkBtn.addEventListener('click', toggleBookmark);
+
+  document.getElementById('theme-toggle').addEventListener('click', function () {
+    state.theme = state.theme === 'dark' ? 'light' : 'dark';
+    applyTheme(); save();
+  });
+
+  document.getElementById('panel-toggle').addEventListener('click', function () {
+    panelEl.hidden = !panelEl.hidden;
+    if (!panelEl.hidden) renderPanel();
+  });
+
+  document.getElementById('panel-close').addEventListener('click', function () {
+    panelEl.hidden = true;
+  });
+
+  document.querySelectorAll('.panel-tab').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      document.querySelectorAll('.panel-tab').forEach(function (b) { b.classList.remove('is-active'); });
+      btn.classList.add('is-active');
+      state.panel = btn.getAttribute('data-panel');
+      renderPanel();
+    });
+  });
+
+  document.getElementById('clear-history').addEventListener('click', function () {
+    state.history = [];
+    renderPanel(); save();
+    toast('History cleared');
+  });
+
+  // Platform shortcut chips.
+  var shortcuts = document.getElementById('shortcuts');
+  [
+    { label: 'Home', input: 'ojbs://home' },
+    { label: 'YouTube', input: 'ojbs://ytc/UC_x5XG1OV2P6uZZ5FSM9Ttw' },
+    { label: 'Reddit', input: 'ojbs://rd/popular?sort=hot' },
+    { label: 'TikTok', input: 'ojbs://tt/6718335390845095173' },
+    { label: 'Facebook', input: 'ojbs://fb/' + encodeURIComponent('https://www.facebook.com/nasa') }
+  ].forEach(function (s) {
+    shortcuts.appendChild(el('button', { class: 'chip', text: s.label, onclick: function () { open(s.input); } }));
+  });
+
+  // Keyboard shortcuts.
+  document.addEventListener('keydown', function (ev) {
+    var mod = ev.ctrlKey || ev.metaKey;
+    if (mod && ev.key === 't') { ev.preventDefault(); document.getElementById('new-tab').click(); }
+    else if (mod && ev.key === 'w') { ev.preventDefault(); if (activeTab()) closeTab(activeTab().id); }
+    else if (mod && ev.key === 'l') { ev.preventDefault(); addressEl.focus(); addressEl.select(); }
+    else if (mod && ev.key === 'd') { ev.preventDefault(); toggleBookmark(); }
+    else if (mod && ev.key === 'r') { ev.preventDefault(); renderActive(true); }
+    else if (ev.altKey && ev.key === 'ArrowLeft') { ev.preventDefault(); backBtn.click(); }
+    else if (ev.altKey && ev.key === 'ArrowRight') { ev.preventDefault(); forwardBtn.click(); }
+    else if (ev.key === 'Escape' && !panelEl.hidden) { panelEl.hidden = true; }
+  });
+
+  // Routing across reloads and deep links: #ojbs://...
+  function readHash() {
+    var h = decodeURIComponent(location.hash.replace(/^#/, ''));
+    if (h) open(h);
+  }
+  window.addEventListener('hashchange', readHash);
+  if (location.hash.length > 1) readHash();
+
+  if (navigator.storage && navigator.storage.persist) {
+    navigator.storage.persist().catch(function () {});
+  }
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', boot);
+} else {
+  boot();
+}

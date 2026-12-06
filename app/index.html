@@ -1,0 +1,86 @@
+﻿<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="description" content="OJBS â€” browse public social media without an account. No logins, no trackers, no stored passwords.">
+<meta name="referrer" content="no-referrer">
+<title>OJBS â€” Open Social Browser</title>
+<link rel="stylesheet" href="/styles.css?v=1.0.2">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+
+<header class="chrome">
+  <div class="tabstrip">
+    <div class="tabs" id="tabs" role="tablist" aria-label="Open tabs"></div>
+    <div class="tabstrip-actions">
+      <button id="new-tab" class="icon-btn" title="New tab (Ctrl+T)" aria-label="New tab">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <div class="nav-btns">
+      <button id="back" class="icon-btn" title="Back (Alt+Left)" aria-label="Back" disabled>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12 4l-6 6 6 6"/></svg>
+      </button>
+      <button id="forward" class="icon-btn" title="Forward (Alt+Right)" aria-label="Forward" disabled>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 4l6 6-6 6"/></svg>
+      </button>
+      <button id="reload" class="icon-btn" title="Reload (Ctrl+R)" aria-label="Reload">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 11-2.2-4.6"/><path d="M16 3v4h-4"/></svg>
+      </button>
+    </div>
+
+    <form class="omnibox" id="omnibox" autocomplete="off">
+      <span class="omni-scheme" id="omni-scheme" aria-hidden="true">ojbs://</span>
+      <input id="address" type="text" spellcheck="false" autocapitalize="off"
+             placeholder="Search, paste a link, or type r/aww Â· yt:VIDEOID Â· @channel"
+             aria-label="Address and search bar">
+      <button type="submit" class="omni-go" aria-label="Go">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11M11 6l4 4-4 4"/></svg>
+      </button>
+    </form>
+
+    <div class="tool-actions">
+      <button id="bookmark-toggle" class="icon-btn" title="Bookmark this page" aria-label="Bookmark this page">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3h10v14l-5-4-5 4z"/></svg>
+      </button>
+      <button id="theme-toggle" class="icon-btn" title="Toggle dark mode" aria-label="Toggle dark mode">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.5 4.5l1.4 1.4M14.1 14.1l1.4 1.4M15.5 4.5l-1.4 1.4M5.9 14.1l-1.4 1.4"/><circle cx="10" cy="10" r="3.4"/></svg>
+      </button>
+      <button id="panel-toggle" class="icon-btn" title="History and bookmarks" aria-label="History and bookmarks">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h12"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <nav class="shortcuts" id="shortcuts" aria-label="Platform shortcuts"></nav>
+</header>
+
+<main class="viewport" id="viewport" aria-live="polite"></main>
+
+<aside class="panel" id="panel" aria-label="History and bookmarks" hidden>
+  <div class="panel-head">
+    <div class="panel-tabs">
+      <button class="panel-tab is-active" data-panel="history">History</button>
+      <button class="panel-tab" data-panel="bookmarks">Bookmarks</button>
+    </div>
+    <button id="panel-close" class="icon-btn" aria-label="Close panel">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg>
+    </button>
+  </div>
+  <div class="panel-body" id="panel-body"></div>
+  <div class="panel-foot">
+    <button id="clear-history" class="ghost-btn">Clear history</button>
+  </div>
+</aside>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="/app.js?v=1.0.2" type="module"></script>
+</body>
+</html>
