@@ -110,7 +110,21 @@ CHANNEL_HOSTS = {
     "youtube.com": [re.compile(r"^/(@[A-Za-z0-9_.\-]{1,64}|c/[A-Za-z0-9_.\-]{1,64}|channel/UC[A-Za-z0-9_\-]{20,24})/?$")],
 }
 
+# TikTok publishes a creator embed page that lists a creator's recent videos and
+# sends no framing headers, so creator browsing is available without an API.
+EMBED_HOSTS = {
+    "www.tiktok.com": [re.compile(r"^/embed/@[A-Za-z0-9_.]{2,32}$")],
+}
+
+# YouTube's own web client talks to these endpoints. They are public, need no
+# account, and the key below is the one embedded in every youtube.com page. Used
+# only for search and related-video listing, the two things no RSS feed covers.
+YT_INNERTUBE = "https://www.youtube.com/youtubei/v1"
+YT_WEB_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8"
+YT_CLIENT_VERSION = "2.20250601.00.00"
+
 SUBREDDIT_RE = re.compile(r"^[A-Za-z0-9_+]{1,64}$")
+TIKTOK_USER_RE = re.compile(r"^[A-Za-z0-9_.]{2,32}$")
 SORT_VALUES = {"hot", "new", "top", "rising"}
 VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{6,32}$")
 CHANNEL_ID_RE = re.compile(r"^UC[A-Za-z0-9_\-]{20,24}$")
@@ -243,6 +257,138 @@ def check_host(url: str, table: dict[str, list]) -> str:
     if not any(p.match(parsed.path) for p in patterns):
         raise UpstreamError(f"Path not allowlisted: {parsed.path}", 403)
     return host
+
+
+# ---------------------------------------------------------------------------
+# YouTube innertube
+#
+# Search and related-video listing have no RSS equivalent and no anonymous REST
+# API, so the web client's own endpoint is used. The URL is built here from a
+# literal plus one of two endpoint names checked against a set -- no part of it
+# comes from the caller, so this cannot be pointed at another host.
+# ---------------------------------------------------------------------------
+
+YT_ENDPOINTS = {"search", "next"}
+
+
+def fetch_innertube(endpoint: str, payload: dict) -> dict:
+    if endpoint not in YT_ENDPOINTS:
+        raise UpstreamError("Unsupported innertube endpoint", 400)
+
+    url = f"{YT_INNERTUBE}/{endpoint}?key={YT_WEB_KEY}&prettyPrint=false"
+    body = json.dumps(payload).encode("utf-8")
+
+    request = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "User-Agent": USER_AGENT,
+            "Content-Type": "application/json",
+            "Accept": "*/*",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Accept-Encoding": "gzip",
+            "Origin": "https://www.youtube.com",
+            "Referer": "https://www.youtube.com/",
+            "X-YouTube-Client-Name": "1",
+            "X-YouTube-Client-Version": YT_CLIENT_VERSION,
+        },
+    )
+
+    try:
+        with urllib.request.urlopen(request, timeout=UPSTREAM_TIMEOUT, context=_SSL_CTX) as response:
+            raw = response.read(MAX_UPSTREAM_BYTES + 1)
+            headers = {k.lower(): v for k, v in response.headers.items()}
+    except urllib.error.HTTPError as exc:
+        raise UpstreamError("YouTube refused the search request", 424, exc.code) from exc
+    except (urllib.error.URLError, socket.timeout, TimeoutError, ssl.SSLError, OSError) as exc:
+        raise UpstreamError(f"YouTube unreachable: {type(exc).__name__}", 504) from exc
+
+    if len(raw) > MAX_UPSTREAM_BYTES:
+        raise UpstreamError("YouTube response exceeded the size cap", 502)
+
+    if headers.get("content-encoding", "").lower() == "gzip":
+        try:
+            raw = gzip.decompress(raw)
+        except OSError:
+            raise UpstreamError("YouTube sent malformed gzip", 502)
+
+    try:
+        return json.loads(raw)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise UpstreamError("YouTube returned unparseable JSON", 502) from exc
+
+
+def _runs_text(node) -> str:
+    if not isinstance(node, dict):
+        return ""
+    if isinstance(node.get("simpleText"), str):
+        return node["simpleText"]
+    return "".join(part.get("text", "") for part in node.get("runs", []) if isinstance(part, dict))
+
+
+# The three shapes YouTube uses for a video tile, depending on the surface.
+VIDEO_RENDERER_KEYS = ("videoRenderer", "compactVideoRenderer", "endScreenVideoRenderer")
+
+
+def _collect_videos(node, found: dict, depth: int = 0) -> None:
+    if depth > 18 or len(found) >= 60:
+        return
+    if isinstance(node, dict):
+        for key in VIDEO_RENDERER_KEYS:
+            renderer = node.get(key)
+            if not isinstance(renderer, dict):
+                continue
+            video_id = renderer.get("videoId")
+            title = _runs_text(renderer.get("title"))
+            if not video_id or not title or video_id in found:
+                continue
+            byline = (
+                renderer.get("longBylineText")
+                or renderer.get("shortBylineText")
+                or renderer.get("ownerText")
+                or {}
+            )
+            thumbnails = (renderer.get("thumbnail", {}) or {}).get("thumbnails") or []
+            found[video_id] = {
+                "id": video_id,
+                "title": title[:200],
+                "channel": _runs_text(byline)[:80],
+                "length": _runs_text(renderer.get("lengthText"))[:20],
+                "views": _runs_text(renderer.get("viewCountText"))[:40],
+                "published": _runs_text(renderer.get("publishedTimeText"))[:40],
+                "thumbnail": thumbnails[-1].get("url", "") if thumbnails else "",
+            }
+        for value in node.values():
+            _collect_videos(value, found, depth + 1)
+    elif isinstance(node, list):
+        for value in node:
+            _collect_videos(value, found, depth + 1)
+
+
+def yt_search(query: str) -> dict:
+    payload = {
+        "context": {"client": {"clientName": "WEB", "clientVersion": YT_CLIENT_VERSION, "hl": "en", "gl": "US"}},
+        "query": query,
+        # EgIQAQ%3D%3D is the "Videos" filter, so results are always playable here.
+        "params": "EgIQAQ%3D%3D",
+    }
+    document = fetch_innertube("search", payload)
+    found: dict = {}
+    _collect_videos(document, found)
+    return {"ok": True, "query": query, "source": "youtube-innertube", "items": list(found.values())}
+
+
+def yt_related(video_id: str) -> dict:
+    payload = {
+        "context": {"client": {"clientName": "WEB", "clientVersion": YT_CLIENT_VERSION, "hl": "en", "gl": "US"}},
+        "videoId": video_id,
+    }
+    document = fetch_innertube("next", payload)
+    found: dict = {}
+    _collect_videos(document, found)
+    found.pop(video_id, None)
+    return {"ok": True, "videoId": video_id, "source": "youtube-innertube", "items": list(found.values())}
 
 
 # ---------------------------------------------------------------------------
@@ -474,10 +620,117 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/channel":
             self.api_channel(query)
             return
+        if path == "/api/yt/search":
+            self.api_yt_search(query)
+            return
+        if path == "/api/yt/related":
+            self.api_yt_related(query)
+            return
+        if path == "/api/tiktok/user":
+            self.api_tiktok_user(query)
+            return
         if path == "/api/capabilities":
             self.api_capabilities()
             return
         self.fail(404, "Unknown API route.")
+
+    # -- api: youtube search and related ------------------------------------
+
+    def api_yt_search(self, query: dict) -> None:
+        term = (query.get("q") or [""])[0].strip()
+        if not term:
+            self.fail(400, "q is required.")
+            return
+        if len(term) > 120:
+            self.fail(400, "q must be 120 characters or fewer.")
+            return
+
+        key = "yt:search:" + term.lower()
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+
+        try:
+            result = yt_search(term)
+        except UpstreamError as exc:
+            self.fail(exc.status, exc.message, upstream=exc.upstream)
+            return
+
+        CACHE.put(key, result)
+        self.json(200, result)
+
+    def api_yt_related(self, query: dict) -> None:
+        video_id = (query.get("id") or [""])[0].strip()
+        if not VIDEO_ID_RE.match(video_id):
+            self.fail(400, "id must look like a YouTube video id.")
+            return
+
+        key = "yt:related:" + video_id
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+
+        try:
+            result = yt_related(video_id)
+        except UpstreamError as exc:
+            self.fail(exc.status, exc.message, upstream=exc.upstream)
+            return
+
+        CACHE.put(key, result)
+        self.json(200, result)
+
+    # -- api: tiktok creator -------------------------------------------------
+
+    def api_tiktok_user(self, query: dict) -> None:
+        user = (query.get("user") or [""])[0].strip().lstrip("@")
+        if not TIKTOK_USER_RE.match(user):
+            self.fail(400, "user must be a TikTok handle.")
+            return
+
+        key = "tt:user:" + user.lower()
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+
+        embed_url = f"https://www.tiktok.com/embed/@{user}"
+        try:
+            check_host(embed_url, EMBED_HOSTS)
+            status, _body, _headers = fetch(embed_url, accept="text/html")
+        except UpstreamError as exc:
+            self.fail(exc.status, exc.message, upstream=exc.upstream)
+            return
+
+        if status != 200:
+            self.fail(424, "TikTok refused the creator embed for this handle.", upstream=status)
+            return
+
+        # oEmbed gives the display name and avatar; the embed page gives the videos.
+        profile = {}
+        try:
+            oembed_url = "https://www.tiktok.com/oembed?url=" + urllib.parse.quote(
+                f"https://www.tiktok.com/@{user}", safe=""
+            )
+            o_status, o_body, _ = fetch(oembed_url, accept="application/json")
+            if o_status == 200:
+                profile = json.loads(o_body)
+        except (UpstreamError, ValueError):
+            profile = {}
+
+        result = {
+            "ok": True,
+            "user": user,
+            "embedUrl": embed_url,
+            "title": profile.get("title") or f"@{user}",
+            "author": profile.get("author_name") or f"@{user}",
+            "authorUrl": profile.get("author_url") or f"https://www.tiktok.com/@{user}",
+            "thumbnail": profile.get("thumbnail_url") or "",
+            "source": "tiktok-embed",
+        }
+        CACHE.put(key, result)
+        self.json(200, result)
 
     # -- static -----------------------------------------------------------
 

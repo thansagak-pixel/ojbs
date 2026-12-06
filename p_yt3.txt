@@ -1,0 +1,4 @@
+NEXT all: hotkeyDialogSectionOptionRenderer:28, buttonRenderer:20, thumbnailOverlayTimeStatusRenderer:13, endScreenVideoRenderer:12, thumbnailOverlayNowPlayingRenderer:12, engagementPanelSectionListRenderer:5, menuServiceItemRenderer:4, hotkeyDialogSectionRenderer:4, continuationItemRenderer:3, factoidRenderer:3, menuRenderer:2, menuFlexibleItemRenderer:2, itemSectionRenderer:2, decoratedPlayerBarRenderer:2
+NEXT compact=0
+BROWSE all: richItemRenderer:30, hotkeyDialogSectionOptionRenderer:28, buttonRenderer:9, tabRenderer:7, hotkeyDialogSectionRenderer:4, engagementPanelSectionListRenderer:2, engagementPanelTitleHeaderRenderer:2, sectionListRenderer:2
+BROWSE videoRenderers=0
