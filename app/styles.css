@@ -348,3 +348,170 @@ a { color: var(--accent-2); }
 }
 
 :focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+
+
+
+/* ===================================================== platform skins */
+
+/* Each platform repaints the accent so the app reads as that platform while
+   the shell chrome stays one consistent piece of furniture. */
+body[data-app="youtube"]  { --accent: #ff0033; --accent-2: #ff5a76; }
+body[data-app="tiktok"]   { --accent: #25f4ee; --accent-2: #fe2c55; }
+body[data-app="reddit"]   { --accent: #ff4500; --accent-2: #ffb000; }
+body[data-app="facebook"] { --accent: #1877f2; --accent-2: #4f9bff; }
+
+.vt-app { max-width: 1180px; margin: 0 auto; padding: 22px 20px 64px; }
+.vt-app h2 { font-size: 1.35rem; letter-spacing: -0.01em; }
+
+/* --- search ------------------------------------------------------- */
+.vt-searchwrap { margin: 0 0 18px; }
+.vt-search { display: flex; gap: 8px; align-items: stretch; }
+.vt-search-input {
+  flex: 1 1 auto; min-width: 0;
+  background: var(--bg-elev); color: var(--text);
+  border: 1px solid var(--line); border-radius: 999px;
+  padding: 11px 16px; font: inherit; font-size: 0.95rem;
+}
+.vt-search-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+.vt-search-go {
+  flex: 0 0 auto; border: 0; border-radius: 999px; cursor: pointer;
+  padding: 0 20px; font: inherit; font-weight: 600;
+  background: var(--accent); color: #08090c;
+}
+.vt-search-go:hover { filter: brightness(1.1); }
+.vt-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.vt-chip {
+  border: 1px solid var(--line); background: var(--bg-elev-2); color: var(--text-dim);
+  border-radius: 999px; padding: 6px 14px; font: inherit; font-size: 0.82rem; cursor: pointer;
+}
+.vt-chip:hover { color: var(--text); border-color: var(--accent); }
+
+/* --- in-app nav --------------------------------------------------- */
+.vt-nav { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 18px; }
+.vt-navlink {
+  padding: 10px 14px; color: var(--text-dim); text-decoration: none;
+  font-size: 0.9rem; font-weight: 600; border-bottom: 2px solid transparent;
+}
+.vt-navlink:hover { color: var(--text); border-bottom-color: var(--accent); }
+
+/* --- section head ------------------------------------------------- */
+.vt-head { display: flex; align-items: baseline; gap: 12px; margin: 6px 0 14px; flex-wrap: wrap; }
+.vt-head-sub { color: var(--text-faint); font-size: 0.85rem; }
+.vt-note { color: var(--text-faint); font-size: 0.85rem; line-height: 1.55; margin: 0 0 18px; max-width: 70ch; }
+
+/* --- video grid + cards ------------------------------------------- */
+.vt-grid {
+  display: grid; gap: 20px 16px;
+  grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+}
+.vt-card { display: block; text-decoration: none; color: inherit; }
+.vt-thumbwrap {
+  position: relative; aspect-ratio: 16 / 9; border-radius: 12px; overflow: hidden;
+  background: var(--bg-elev-2); border: 1px solid var(--line);
+}
+.vt-thumb { width: 100%; height: 100%; object-fit: cover; display: block; }
+.vt-thumbwrap .result-thumb.placeholder { width: 100%; height: 100%; display: grid; place-items: center; }
+.vt-len {
+  position: absolute; right: 6px; bottom: 6px;
+  background: rgba(0, 0, 0, 0.82); color: #fff;
+  font-size: 0.72rem; font-weight: 600; padding: 2px 6px; border-radius: 5px;
+}
+.vt-body { padding: 9px 2px 0; }
+.vt-title {
+  font-size: 0.92rem; font-weight: 600; line-height: 1.36; color: var(--text);
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.vt-card:hover .vt-title { color: var(--accent); }
+.vt-meta { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; }
+.vt-channel { font-size: 0.82rem; color: var(--text-dim); }
+.vt-sub { font-size: 0.78rem; color: var(--text-faint); }
+
+/* --- loading / states --------------------------------------------- */
+.vt-loading { display: grid; place-items: center; gap: 12px; padding: 56px 0; }
+.vt-upstream { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem; color: var(--text-faint); }
+
+/* --- shorts / vertical feed --------------------------------------- */
+.vt-shorts {
+  display: flex; flex-direction: column; gap: 18px;
+  max-height: 78vh; overflow-y: auto; scroll-snap-type: y mandatory;
+  padding-right: 4px;
+}
+.vt-short {
+  position: relative; flex: 0 0 auto; scroll-snap-align: center;
+  aspect-ratio: 9 / 16; max-height: 74vh; margin: 0 auto; width: auto;
+  border-radius: 14px; overflow: hidden; background: #000; border: 1px solid var(--line);
+}
+.vt-short-frame { width: 100%; height: 100%; border: 0; display: block; }
+.vt-short-cap {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 22px 14px 12px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.86), transparent);
+  display: flex; align-items: flex-end; justify-content: space-between; gap: 12px;
+  pointer-events: none;
+}
+.vt-short-title {
+  color: #fff; font-size: 0.85rem; line-height: 1.35; max-width: 70%;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.vt-short-open {
+  pointer-events: auto; color: #08090c; background: var(--accent);
+  border-radius: 999px; padding: 5px 14px; font-size: 0.78rem; font-weight: 700; text-decoration: none;
+}
+
+/* --- tiktok creator ------------------------------------------------ */
+.tt-head { display: flex; align-items: center; gap: 16px; margin: 4px 0 22px; }
+.tt-avatar {
+  width: 80px; height: 80px; border-radius: 50%; object-fit: cover;
+  background: var(--bg-elev-2); border: 2px solid var(--accent); flex: 0 0 auto;
+}
+.tt-id { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.tt-id h2 { font-size: 1.2rem; }
+.tt-handle { color: var(--text-faint); font-size: 0.88rem; }
+.tt-ext { color: var(--accent-2); font-size: 0.8rem; text-decoration: none; }
+.tt-ext:hover { text-decoration: underline; }
+
+.tt-grid {
+  display: grid; gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(178px, 1fr));
+}
+.tt-tile {
+  position: relative; aspect-ratio: 9 / 16; border-radius: 12px; overflow: hidden;
+  background: #000; border: 1px solid var(--line);
+}
+.tt-tile-frame { width: 100%; height: 100%; border: 0; display: block; }
+.tt-tile-open {
+  position: absolute; right: 8px; bottom: 8px;
+  background: rgba(0, 0, 0, 0.78); color: #fff; text-decoration: none;
+  font-size: 0.72rem; font-weight: 700; padding: 4px 10px; border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+}
+.tt-tile-open:hover { background: var(--accent); color: #08090c; }
+
+@media (max-width: 720px) {
+  .vt-app { padding: 16px 12px 48px; }
+  .vt-grid { grid-template-columns: 1fr 1fr; gap: 14px 10px; }
+  .vt-title { font-size: 0.84rem; }
+  .tt-grid { grid-template-columns: 1fr 1fr; }
+  .tt-avatar { width: 62px; height: 62px; }
+}
+
+
+
+/* ===================================================== app switcher */
+.apps {
+  display: flex; gap: 8px; align-items: center;
+  padding: 0 12px 8px; overflow-x: auto; scrollbar-width: none;
+}
+.apps::-webkit-scrollbar { display: none; }
+.app-chip {
+  flex: 0 0 auto; cursor: pointer; font: inherit; font-size: 0.82rem; font-weight: 700;
+  color: var(--text-dim); background: var(--bg-elev-2);
+  border: 1px solid var(--line); border-radius: 999px; padding: 6px 16px;
+  transition: color .12s, border-color .12s, background .12s;
+}
+.app-chip:hover { color: var(--text); }
+.app-chip[data-app="youtube"]:hover { border-color: #ff0033; }
+.app-chip[data-app="tiktok"]:hover  { border-color: #25f4ee; }
+.app-chip[data-app="reddit"]:hover  { border-color: #ff4500; }
+
+/* related shelf under a watch page */
+.vt-related { margin-top: 28px; border-top: 1px solid var(--line); padding-top: 20px; }

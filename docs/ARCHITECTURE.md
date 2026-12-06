@@ -43,9 +43,15 @@ address bar, deep links, history entries and bookmark replay all agree with each
 |---|---|
 | `home` | — |
 | `search` | `{ q }` |
+| `discover` | — (YouTube home) |
+| `ytsearch` | `{ q }` |
+| `shorts` | `{ q? }` |
+| `ytch` | `{ channel }` |
+| `playlist` | `{ id }` |
 | `ytvideo` | `{ id }` |
 | `ytchannel` | `{ channel }` |
 | `tiktok` | `{ id }` |
+| `ttuser` | `{ user }` |
 | `facebook` | `{ target }` |
 | `reddit` | `{ sub, sort }` |
 | `oembed` | `{ url, platform }` |
@@ -75,12 +81,44 @@ which is why a tab never shows the previous page's label.
 
 Rendering is where the honesty lives. Each renderer states what it is doing:
 
-- `ytvideo` frames the no-cookie embed and separately fetches oEmbed for the real title and
-  channel name.
+- `ytvideo` frames the no-cookie embed, fetches oEmbed for the real title and channel name,
+  then appends an **Up next** shelf from `/api/yt/related`. A failed related fetch removes the
+  shelf instead of leaving a broken one behind.
+- `discover` builds YouTube's home surface from `/api/yt/discover` and states in the page why
+  it is a topic grid and not a personalised feed. There is no signed-out home feed to show, and
+  inventing one would be the exact fabrication this project refuses.
+- `ytsearch`, `ytch` and `playlist` each render a real result grid from their own endpoint and
+  fall back to a named empty state rather than an empty page.
+- `shorts` renders a scroll-snapped vertical column of `youtube-nocookie` frames, one per
+  Short, capped at twelve so a large response does not create twelve live players.
+- `ttuser` parses nothing itself: the server returns resolved video ids and oEmbed metadata,
+  and the renderer builds a creator header plus a grid of the official vertical player. With no
+  handle in the route it renders a chooser instead of a broken page.
+- `search` runs a live YouTube search in-app at the top, then lists the other platforms as
+  hand-offs underneath, with a stated reason for each. YouTube is the only platform that
+  answers a keyless search, so it is the only one that gets an in-app result list.
 - `blocked` names the specific header that refused the request, per platform, and offers a
   clean hand-off.
-- `search` explains that no keyless search endpoint exists and offers platform buttons plus
-  `r/<query>` and `@<query>` shortcuts when the query looks like a name.
+
+### Platform skins
+
+Each route kind maps to a platform through `APP_OF`, and `renderActive` writes that value to
+`data-app` on `<body>`. Everything else is one CSS ruleset:
+
+```css
+body[data-app="youtube"] { --accent: #ff0033; --accent-2: #ff5a76; }
+body[data-app="tiktok"]  { --accent: #25f4ee; --accent-2: #fe2c55; }
+body[data-app="reddit"]  { --accent: #ff4500; --accent-2: #ffb000; }
+```
+
+Because the accent tokens are inherited, the search bar, chips, card hover, tab underline and
+player frame all take the platform's colour without a single conditional in JavaScript. The
+shell stays one code path; only the paint changes. That is what keeps "feels like YouTube" and
+"feels like TikTok" from turning into two applications that have to be maintained in parallel.
+
+The platform switcher in the header renders only surfaces that resolve anonymously — YouTube,
+Shorts, TikTok creators, Reddit. Listing Instagram there would be an invitation to a dead page,
+so it is not listed.
 
 ### DOM safety
 
@@ -92,7 +130,7 @@ set as properties, which do not evaluate.
 
 ## Back end
 
-`server.py` is a `ThreadingHTTPServer` with three jobs.
+`server.py` is a `ThreadingHTTPServer` with four jobs.
 
 ### 1. Static files
 
@@ -119,7 +157,44 @@ Anything else raises a 403 before a socket is opened. **There is no parameter th
 URL.** A caller can choose a subreddit name, a sort order, a channel ID or an oEmbed target
 host — each of those is separately regex-constrained — and that is the entire request surface.
 
-### 3. Normalisation
+### 3. Anonymous platform clients
+
+Two upstreams are not allowlist lookups and get their own named client, because the URL is
+fully determined by the server and takes nothing from the caller.
+
+**Innertube.** YouTube's web client calls `POST /youtubei/v1/{search,next,browse,navigation/resolve_url}`
+with a public web key, a client name and a version. Every one of those is a literal in
+`server.py`; the endpoint name is checked against `YT_ENDPOINTS` before the URL is built, so no
+caller input can reach the host, the path or the key. The request body is a dict the server
+assembles from a validated id or query.
+
+```python
+YT_INNERTUBE       = 'https://www.youtube.com/youtubei/v1/'
+YT_WEB_KEY         = 'AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8'   # in every youtube.com page
+YT_CLIENT_VERSION  = '2.20250601.00.00'
+YT_ENDPOINTS       = {'search', 'next', 'browse', 'navigation/resolve_url'}
+```
+
+`fetch_innertube()` posts, decompresses gzip, enforces the same byte cap as every other fetch,
+and maps upstream trouble onto the app's own status codes: 424 when the platform refuses,
+504 when it times out, 502 when it sends something that is not JSON. The front end therefore
+never has to parse a platform-specific error.
+
+Three tile shapes come back from these endpoints and all three are read: `videoRenderer` on
+search, `lockupViewModel` on channel and playlist surfaces, `shortsLockupViewModel` on Shorts.
+Walking one shape and ignoring the others is why a channel returned `items: []` during
+development while the same payload held thirty-three real videos.
+
+**TikTok creator embed.** `https://www.tiktok.com/embed/@user` is server-rendered and names its
+own public video ids. `api_tiktok_user` fetches it, extracts the ids with a bounded regex, fetches
+oEmbed for display metadata, and returns the resolved list. The route is checked against
+`EMBED_HOSTS` and the handle against `TIKTOK_USER_RE`, so the host and the path are both fixed
+before the request exists.
+
+Neither client forwards a cookie, keeps a session, or accepts a caller-supplied URL. They are
+the same trust boundary as the allowlist, expressed as a literal instead of a table.
+
+### 4. Normalisation
 
 `parse_feed` converts both Atom and RSS into one item shape, so the front end has a single
 contract:
@@ -155,5 +230,9 @@ contract:
 3. If it publishes metadata, add its host to `OEMBED_PROVIDERS` and a `routeForUrl` branch.
 4. If it publishes a feed, add the host and path patterns to `FEED_HOSTS` **and nothing
    else** — never widen an existing pattern to cover it.
-5. If it does none of the three, add a `blocked` branch with the specific measured reason.
-   That is a valid, shipped outcome.
+5. If it has an anonymous JSON API, write a named client the way `fetch_innertube` and
+   `api_tiktok_user` are written: the host and path are literals or table lookups, the caller
+   supplies only a validated id or query, and the endpoint set is closed. Do not generalise it
+   into a URL-taking helper, however convenient that looks.
+6. If it does none of the four, add a `blocked` branch with the specific measured reason.
+   That is a valid, shipped outcome — Instagram and TikTok search both ship that way.

@@ -51,8 +51,8 @@ public profile.
 
 | Platform | Embed | Feed | Search | Profile | Notes |
 |---|---|---|---|---|---|
-| **YouTube** | ✅ video + Shorts | ✅ channel uploads (RSS) | ⚠️ hand-off | ⚠️ channel via RSS | The strongest integration. Main site is `X-Frame-Options: SAMEORIGIN`, but `/embed/` and `youtube-nocookie.com/embed/` send no framing headers at all, so playback is real and in-app. Channel uploads come from the public Atom feed. Anonymous search needs the Data API v3 key, which would put a quota on a server operator, so search opens youtube.com. Comments have no anonymous endpoint. |
-| **TikTok** | ✅ player | ❌ | ⚠️ hand-off | ⚠️ oEmbed metadata | `tiktok.com/player/v1/{id}` and `/embed/v2/{id}` send no framing headers. oEmbed is `Access-Control-Allow-Origin: *`. Main site blocks framing via `frame-ancestors tea-va.bytedance.net www.tiktok.com`. No anonymous feed or search endpoint exists. |
+| **YouTube** | ✅ video + Shorts | ✅ search, Shorts, channel, playlist, discover | ✅ in-app | ✅ channel page | The strongest integration. Main site is `X-Frame-Options: SAMEORIGIN`, but `/embed/` and `youtube-nocookie.com/embed/` send no framing headers at all, so playback is real and in-app. Search, related videos, Shorts, channel uploads and playlists all come from YouTube's own `youtubei/v1` web endpoints — the same ones a signed-out youtube.com page calls, using the public web key that every youtube.com page ships with. No API key of yours, no quota, no account. A personalised home feed does not exist without a session, so the home page is a labelled **Discover** grid built from topic searches rather than a fake "For you" feed. Comments have no anonymous endpoint. |
+| **TikTok** | ✅ player | ⚠️ per creator | ❌ | ✅ creator + videos | `tiktok.com/player/v1/{id}` and `/embed/v2/{id}` send no framing headers. oEmbed is `Access-Control-Allow-Origin: *`. Main site blocks framing via `frame-ancestors tea-va.bytedance.net www.tiktok.com`. `tiktok.com/embed/@user` is server-rendered and names its own public video ids, so OJBS parses those ids and plays them in its own creator grid — a real creator page, not a bare iframe. There is no anonymous global feed and no anonymous search endpoint: TikTok answers every keyless feed and search request with `status_code: 0` and no items, and that is not faked. |
 | **Facebook** | ✅ video, ✅ page | ❌ | ⚠️ hand-off | ✅ page plugin | The only platform whose *plugin* surface still frames: `plugins/video.php` and `plugins/page.php` are clean, and `graph.facebook.com/oembed_video` is CORS-open. `plugins/post.php` returns 400 + `X-Frame-Options: DENY`, so posts do not embed. Bare facebook.com returns 400 to non-browser clients. |
 | **X (Twitter)** | ⚠️ metadata only | ❌ | ⚠️ hand-off | ❌ | `x.com` sends `X-Frame-Options: SAMEORIGIN` and `frame-ancestors 'self' https://x.com`. oEmbed at `publish.twitter.com/oembed` returns post HTML for real status IDs, but nothing in it is embeddable as a live tweet feed. No anonymous search API has existed since the 2023 API change. |
 | **Reddit** | ❌ | ✅ * | ✅ * | ✅ * | Reddit refuses to be framed (`SAMEORIGIN`). Its `.json` and `.rss` endpoints are the legitimate anonymous read path and OJBS uses them — see the note below, because whether they answer depends on **where the server runs**. |
@@ -80,14 +80,31 @@ it is the single most likely thing to look broken on first deploy — see
 - Responsive down to phone width; keyboard shortcuts for everything common.
 - Deep-linkable routes, so any tab is a URL you can share or bookmark.
 
-**Content**
-- Watch YouTube videos and Shorts in-app, with real title and channel metadata.
-- Watch TikTok videos in-app via the official player.
+**YouTube**
+- **Search in-app.** Type a query, get a real thumbnail grid of real results, click through to
+  play. No hand-off, no new tab, no API key.
+- **Discover.** A labelled home page of public videos across popular subjects. YouTube serves
+  no personalised home feed to a signed-out session, so this says so and shows a spread of
+  real uploads instead of pretending to know what you like.
+- **Watch page.** The video plays in-app and an **Up next** shelf of related videos sits
+  beneath it, from the same source YouTube's own watch page uses.
+- **Shorts.** A snap-scrolling vertical feed of real Shorts, each one playable in place.
+- **Channels.** Open any channel by `@handle` or `UC…` id and see its uploads as a grid.
+- **Playlists.** Open any public playlist and play through it.
+
+**TikTok**
+- Watch any public TikTok video in-app via the official player.
+- Open any public creator by `@handle`: OJBS reads the creator's public embed, parses the
+  video ids, and renders **its own** creator grid that plays each one in place.
+- TikTok offers no anonymous feed and no anonymous search. OJBS says that plainly on the
+  creator page instead of inventing a feed.
+
+**Everything else**
 - Watch Facebook videos and show a Facebook page in-app.
 - Browse any Reddit community's hot/new/top/rising listing as cards, when Reddit answers.
-- Browse a YouTube channel's recent uploads, with thumbnails that open in-app.
 - Pull metadata cards for X posts and Pinterest pins.
-- Jump to any platform's own search with one click, with the query pre-filled.
+- Hand off to Instagram, X, Pinterest and platform search where no anonymous surface exists,
+  with the query already filled in.
 
 **Anonymous by construction**
 - No account, no email, no login form anywhere in the product.
@@ -214,6 +231,13 @@ successful upstream reads.
 | `GET /api/feed?type=reddit&sub=&sort=` | A community's listing as Atom. `sort` ∈ hot, new, top, rising. |
 | `GET /api/reddit?sub=&sort=&limit=` | The same listing as JSON, with score and comment counts. |
 | `GET /api/channel?handle=` | Resolve a YouTube handle to a channel ID. |
+| `GET /api/yt/search?q=` | Anonymous YouTube search — up to 60 real videos with id, title, channel, length, views, thumbnail. |
+| `GET /api/yt/related?id=` | Related videos for a video id, minus the video itself. |
+| `GET /api/yt/shorts?q=` | Shorts, filtered by a query or a broad public search when the query is empty. |
+| `GET /api/yt/channel?c=` | A channel's uploads by `@handle`, `UC…` id or `c/name`. |
+| `GET /api/yt/playlist?id=` | A public playlist's videos by playlist id. |
+| `GET /api/yt/discover` | The Discover grid: public videos gathered across topic searches. |
+| `GET /api/tiktok/user?user=` | A public TikTok creator: display name, avatar, and the video ids parsed from the creator embed. |
 
 ### Routes
 
@@ -224,7 +248,13 @@ The address bar understands these. Anything else is treated as a search.
 | `ojbs://home` | Start page |
 | `ojbs://yt/VIDEOID` or `ojbs://youtube/VIDEOID` | YouTube player |
 | `ojbs://ytc/@handle` | YouTube channel |
+| `ojbs://yt` or `ojbs://discover` | YouTube Discover |
+| `ojbs://yts/<query>` or `ojbs://ytsearch/<query>` | YouTube search results |
+| `ojbs://ytch/@handle` | YouTube channel uploads |
+| `ojbs://shorts?q=` | Shorts vertical feed |
+| `ojbs://pl/PLAYLISTID` | YouTube playlist |
 | `ojbs://tt/VIDEOID` or `ojbs://tiktok/VIDEOID` | TikTok player |
+| `ojbs://ttu/@handle` or `ojbs://ttuser/@handle` | TikTok creator profile |
 | `ojbs://fb/<path>` | Facebook page or video |
 | `ojbs://rd/<sub>?sort=hot` | Reddit listing |
 | `ojbs://search?q=…` | Search hand-off |
@@ -237,10 +267,12 @@ The address bar understands these. Anything else is treated as a search.
 
 1. **Platform sites cannot be framed.** `X-Frame-Options` and CSP `frame-ancestors` are
    enforced by *your browser*, not by this app. OJBS cannot and will not defeat them.
-2. **Anonymous search is mostly not a thing.** YouTube, TikTok, Instagram, X and Pinterest
-   gate search behind an authenticated API. Where a keyless endpoint exists, OJBS uses it;
-   where it does not, search opens the platform with the query filled in. This is a real
-   downgrade from the original concept, and it is the honest ceiling.
+2. **Anonymous search exists on exactly one platform.** YouTube's web client searches
+   without an account, so OJBS searches YouTube in-app. TikTok, Instagram, X and Pinterest
+   do not: every keyless search request they receive is answered with an error, an empty
+   payload or a login page. OJBS does not solve CAPTCHAs, does not replay cookies and does
+   not sign in for you, so those open the platform with the query filled in. Search on
+   four of five platforms is a hand-off, and calling it anything else would be a lie.
 3. **Feeds are limited to what is published.** YouTube channels and Reddit communities
    publish feed endpoints. Instagram, TikTok and Pinterest do not publish an anonymous
    feed at all.

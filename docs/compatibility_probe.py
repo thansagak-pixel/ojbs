@@ -15,6 +15,7 @@ nothing but public endpoints a platform already serves to anonymous visitors.
 from __future__ import annotations
 
 import json
+import re
 import ssl
 import sys
 import urllib.error
@@ -164,7 +165,101 @@ def main() -> int:
     print("\nA target is framable only when it sends neither X-Frame-Options nor a")
     print("frame-ancestors directive. Everything else is refused by the browser itself.")
     print("Reddit results depend on your source IP: residential answers, datacentre does not.")
+
+    report_anonymous_apis()
     return 0
+
+
+def report_anonymous_apis() -> None:
+    """Measure the three surfaces OJBS actually calls for content.
+
+    This is what makes the numbers in COMPATIBILITY.md reproducible: run this
+    script on your own host and the counts should match. A zero here means the
+    platform now requires a session, not that your machine is broken.
+    """
+    version = "2.20250601.00.00"
+    context = {"context": {"client": {"clientName": "WEB", "clientVersion": version, "hl": "en", "gl": "US"}}}
+
+    def innertube(path: str, body: dict) -> dict:
+        request = urllib.request.Request(
+            "https://www.youtube.com/youtubei/v1/" + path
+            + "?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8&prettyPrint=false",
+            data=json.dumps(body).encode(),
+            headers={
+                "User-Agent": UA,
+                "Content-Type": "application/json",
+                "Origin": "https://www.youtube.com",
+                "Referer": "https://www.youtube.com/",
+                "X-YouTube-Client-Name": "1",
+                "X-YouTube-Client-Version": version,
+            },
+        )
+        with urllib.request.urlopen(request, timeout=TIMEOUT, context=ssl.create_default_context()) as response:
+            return json.loads(response.read())
+
+    def walk_ids(node: object, found: set, depth: int = 0) -> None:
+        if depth > 22:
+            return
+        if isinstance(node, dict):
+            for field in ("videoId", "contentId"):
+                value = node.get(field)
+                if isinstance(value, str) and re.match(r"^[A-Za-z0-9_-]{11}$", value):
+                    found.add(value)
+            for value in node.values():
+                walk_ids(value, found, depth + 1)
+        elif isinstance(node, list):
+            for value in node:
+                walk_ids(value, found, depth + 1)
+
+    print("\nAnonymous YouTube surfaces (youtubei/v1)")
+    for label, path, body in (
+        ("search  videos", "search", {**context, "query": "minecraft survival", "params": "EgIQAQ%3D%3D"}),
+        ("search  shorts", "search", {**context, "query": "funny", "params": "EgIYAQ%3D%3D"}),
+        ("next    related", "next", {**context, "videoId": "aqz-KE-bpKQ"}),
+        ("browse  channel", "browse", {**context, "browseId": "UC_x5XG1OV2P6uZZ5FSM9Ttw", "params": "EgZ2aWRlb3M%3D"}),
+        ("browse  playlist", "browse", {**context, "browseId": "VLPLBCF2DAC6FFB574DE"}),
+        ("browse  home feed", "browse", {**context, "browseId": "FEwhat_to_watch"}),
+    ):
+        try:
+            found = set()
+            walk_ids(innertube(path, body), found)
+            note = "  (needs a session)" if not found else ""
+            print("  " + label.ljust(18) + "ids=" + str(len(found)) + note)
+        except urllib.error.HTTPError as exc:
+            print("  " + label.ljust(18) + "HTTP " + str(exc.code))
+        except Exception as exc:  # noqa: BLE001 - a probe reports, it does not raise
+            print("  " + label.ljust(18) + type(exc).__name__ + ": " + str(exc)[:80])
+
+    print("\nAnonymous TikTok surfaces")
+    tiktok = (
+        ("embed @user", "https://www.tiktok.com/embed/@natgeo", r'"id":"(\d{15,25})"'),
+        ("oembed @user", "https://www.tiktok.com/oembed?url=https://www.tiktok.com/@natgeo", ""),
+    )
+    for label, url, pattern in tiktok:
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
+            with urllib.request.urlopen(request, timeout=TIMEOUT, context=ssl.create_default_context()) as response:
+                text = response.read(900000).decode("utf-8", "ignore")
+                if pattern:
+                    print("  " + label.ljust(18) + "status=" + str(response.status)
+                          + " ids=" + str(len(set(re.findall(pattern, text)))))
+                else:
+                    print("  " + label.ljust(18) + "status=" + str(response.status)
+                          + " bytes=" + str(len(text)))
+        except Exception as exc:  # noqa: BLE001
+            print("  " + label.ljust(18) + type(exc).__name__ + ": " + str(exc)[:80])
+
+    print("\nAnonymous Instagram surfaces")
+    for label, url in (
+        ("web_profile_info", "https://i.instagram.com/api/v1/users/web_profile_info/?username=natgeo"),
+        ("?__a=1", "https://www.instagram.com/natgeo/?__a=1&__d=dis"),
+    ):
+        result = fetch(url)
+        print("  " + label.ljust(18) + "status=" + str(result["status"])
+              + " type=" + str(result["headers"].get("content-type")))
+
+    print("\nA non-zero count means the surface answered with no account, cookie or key of")
+    print("yours. A zero or a 4xx means the platform now requires a session.")
 
 
 if __name__ == "__main__":

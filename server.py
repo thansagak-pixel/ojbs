@@ -268,7 +268,7 @@ def check_host(url: str, table: dict[str, list]) -> str:
 # comes from the caller, so this cannot be pointed at another host.
 # ---------------------------------------------------------------------------
 
-YT_ENDPOINTS = {"search", "next"}
+YT_ENDPOINTS = {"search", "next", "browse", "navigation/resolve_url"}
 
 
 def fetch_innertube(endpoint: str, payload: dict) -> dict:
@@ -375,8 +375,293 @@ def yt_search(query: str) -> dict:
     }
     document = fetch_innertube("search", payload)
     found: dict = {}
-    _collect_videos(document, found)
+    _collect_tiles(document, found)
     return {"ok": True, "query": query, "source": "youtube-innertube", "items": list(found.values())}
+
+
+def _deep_thumbnail(node) -> str:
+    """Find the largest thumbnail url anywhere in a tile payload."""
+    best = ""
+    stack = [node]
+    seen = 0
+    while stack and seen < 4000:
+        seen += 1
+        current = stack.pop()
+        if isinstance(current, dict):
+            thumbs = current.get("thumbnails")
+            if isinstance(thumbs, list) and thumbs:
+                url = thumbs[-1].get("url") if isinstance(thumbs[-1], dict) else None
+                if isinstance(url, str) and url.startswith("https://"):
+                    best = url
+            stack.extend(current.values())
+        elif isinstance(current, list):
+            stack.extend(current)
+    return best
+
+
+def _lockup_video(renderer: dict):
+    """The newer lockupViewModel tile used by channel and playlist surfaces."""
+    content_id = renderer.get("contentId")
+    if not isinstance(content_id, str) or not re.match(r"^[A-Za-z0-9_-]{11}$", content_id):
+        return None
+    metadata = (renderer.get("metadata") or {}).get("lockupMetadataViewModel") or {}
+    title_node = metadata.get("title") or {}
+    title = title_node.get("content") if isinstance(title_node.get("content"), str) else _runs_text(title_node)
+    if not title:
+        return None
+    rows = ((metadata.get("metadata") or {}).get("contentMetadataViewModel") or {}).get("metadataRows") or []
+    parts = []
+    for row in rows:
+        for part in row.get("metadataParts") or []:
+            text = (part.get("text") or {}).get("content")
+            if isinstance(text, str) and text:
+                parts.append(text)
+    return {
+        "id": content_id,
+        "title": title[:200],
+        "channel": parts[0][:80] if parts else "",
+        "views": parts[1][:40] if len(parts) > 1 else "",
+        "published": parts[2][:40] if len(parts) > 2 else "",
+        "length": "",
+        "thumbnail": _deep_thumbnail(renderer),
+    }
+
+
+def _shorts_video(renderer: dict):
+    """shortsLockupViewModel, used by the Shorts shelf and Shorts search."""
+    command = ((renderer.get("onTap") or {}).get("innertubeCommand") or {})
+    endpoint = command.get("reelWatchEndpoint") or {}
+    video_id = endpoint.get("videoId")
+    if not isinstance(video_id, str) or not re.match(r"^[A-Za-z0-9_-]{11}$", video_id):
+        return None
+    overlay = renderer.get("overlayMetadata") or {}
+    title = (overlay.get("primaryText") or {}).get("content") or ""
+    secondary = (overlay.get("secondaryText") or {}).get("content") or ""
+    if not title:
+        return None
+    return {
+        "id": video_id,
+        "title": str(title)[:200],
+        "channel": str(secondary)[:80],
+        "views": "",
+        "published": "",
+        "length": "",
+        "thumbnail": _deep_thumbnail(renderer),
+    }
+
+
+def _collect_tiles(node, found: dict, depth: int = 0) -> None:
+    """Collect every video tile shape YouTube currently uses, deduplicated by id."""
+    if depth > 22 or len(found) >= 120:
+        return
+    if isinstance(node, dict):
+        for key in VIDEO_RENDERER_KEYS:
+            renderer = node.get(key)
+            if isinstance(renderer, dict):
+                _add_renderer(renderer, found)
+        lockup = node.get("lockupViewModel")
+        if isinstance(lockup, dict) and lockup.get("contentType", "").endswith("VIDEO"):
+            item = _lockup_video(lockup)
+            if item and item["id"] not in found:
+                found[item["id"]] = item
+        shorts = node.get("shortsLockupViewModel")
+        if isinstance(shorts, dict):
+            item = _shorts_video(shorts)
+            if item and item["id"] not in found:
+                found[item["id"]] = item
+        for value in node.values():
+            _collect_tiles(value, found, depth + 1)
+    elif isinstance(node, list):
+        for value in node:
+            _collect_tiles(value, found, depth + 1)
+
+
+def _add_renderer(renderer: dict, found: dict) -> None:
+    video_id = renderer.get("videoId")
+    title = _runs_text(renderer.get("title"))
+    if not video_id or not title or video_id in found:
+        return
+    byline = (
+        renderer.get("longBylineText")
+        or renderer.get("shortBylineText")
+        or renderer.get("ownerText")
+        or {}
+    )
+    found[video_id] = {
+        "id": video_id,
+        "title": title[:200],
+        "channel": _runs_text(byline)[:80],
+        "length": _runs_text(renderer.get("lengthText"))[:20],
+        "views": _runs_text(renderer.get("viewCountText"))[:40],
+        "published": _runs_text(renderer.get("publishedTimeText"))[:40],
+        "thumbnail": _deep_thumbnail(renderer),
+    }
+
+
+# Topics used to build the Discover page. A personalised home feed needs an
+# account, which OJBS does not have, so Discover states plainly what it is:
+# fresh uploads on a spread of subjects, gathered from public search.
+DISCOVER_TOPICS = (
+    "music",
+    "documentary",
+    "technology",
+    "science",
+    "gaming",
+    "cooking",
+)
+
+
+def yt_discover() -> dict:
+    from concurrent.futures import ThreadPoolExecutor
+
+    found: dict = {}
+
+    def one(topic: str):
+        try:
+            return yt_search(topic)["items"]
+        except UpstreamError:
+            return []
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for items in pool.map(one, DISCOVER_TOPICS):
+            for item in items:
+                found.setdefault(item["id"], item)
+
+    return {"ok": True, "source": "youtube-innertube", "topics": list(DISCOVER_TOPICS), "items": list(found.values())}
+
+
+def yt_shorts(query: str = "") -> dict:
+    if query:
+        payload = {
+            "context": {"client": {"clientName": "WEB", "clientVersion": YT_CLIENT_VERSION, "hl": "en", "gl": "US"}},
+            "query": query,
+            # EgIYAQ%3D%3D selects the Shorts filter.
+            "params": "EgIYAQ%3D%3D",
+        }
+        document = fetch_innertube("search", payload)
+    else:
+        # No Shorts home feed exists without a session, so the default shelf is a
+        # broad public Shorts search rather than a fabricated recommendation list.
+        payload = {
+            "context": {"client": {"clientName": "WEB", "clientVersion": YT_CLIENT_VERSION, "hl": "en", "gl": "US"}},
+            "query": "shorts",
+            "params": "EgIYAQ%3D%3D",
+        }
+        document = fetch_innertube("search", payload)
+
+    found: dict = {}
+    _collect_tiles(document, found)
+    return {"ok": True, "query": query, "source": "youtube-innertube", "items": list(found.values())}
+
+
+def resolve_channel_id(handle: str) -> str:
+    """Turn @handle or c/name into a UC channel id using the public channel page."""
+    key = "yt:chan:" + handle.lower()
+    cached = CACHE.get(key)
+    if cached:
+        return cached
+
+    for candidate in (handle, handle.lstrip("@")):
+        if re.match(r"^UC[A-Za-z0-9_-]{20,24}$", candidate):
+            return candidate
+
+    # Innertube's own URL resolver turns any channel URL into its browse id.
+    try:
+        document = fetch_innertube(
+            "navigation/resolve_url",
+            {
+                "context": {"client": {"clientName": "WEB", "clientVersion": YT_CLIENT_VERSION, "hl": "en", "gl": "US"}},
+                "url": "https://www.youtube.com/" + handle.lstrip("/"),
+            },
+        )
+        endpoint = ((document.get("endpoint") or {}).get("browseEndpoint") or {})
+        browse_id = endpoint.get("browseId") or ""
+        if re.match(r"^UC[A-Za-z0-9_-]{20,24}$", browse_id):
+            CACHE.put(key, browse_id)
+            return browse_id
+    except UpstreamError:
+        pass
+
+    # Fallback: the public channel page names its own id.
+    path = "/" + handle.lstrip("/")
+    url = "https://www.youtube.com" + path
+    try:
+        check_host(url, CHANNEL_HOSTS)
+        status, body, _headers = fetch(url, accept="text/html")
+    except UpstreamError:
+        return ""
+    if status != 200:
+        return ""
+
+    match = re.search(r'"channelId":"(UC[A-Za-z0-9_-]{20,24})"', body.decode("utf-8", "ignore"))
+    if not match:
+        return ""
+    CACHE.put(key, match.group(1))
+    return match.group(1)
+
+
+def yt_channel(requested: str) -> dict:
+    resolved = requested.strip()
+    if not (resolved.startswith("@") or resolved.startswith("UC") or resolved.startswith("c/")):
+        resolved = "@" + resolved
+
+    if re.match(r"^UC[A-Za-z0-9_-]{20,24}$", resolved):
+        browse_id = resolved
+    else:
+        browse_id = resolve_channel_id(resolved)
+        if not browse_id:
+            raise UpstreamError("Could not resolve that channel.", 404)
+
+    payload = {
+        "context": {"client": {"clientName": "WEB", "clientVersion": YT_CLIENT_VERSION, "hl": "en", "gl": "US"}},
+        "browseId": browse_id,
+        # EgZ2aWRlb3M%3D is the Videos tab.
+        "params": "EgZ2aWRlb3M%3D",
+    }
+    document = fetch_innertube("browse", payload)
+    found: dict = {}
+    _collect_tiles(document, found)
+
+    title = ""
+    header = document.get("header") or {}
+    for key in ("pageHeaderViewModel", "c4TabbedHeaderRenderer"):
+        node = header.get(key)
+        if isinstance(node, dict):
+            meta = node.get("metadata") or {}
+            node_title = meta.get("contentMetadataViewModel", {}).get("metadataRows", [])
+            if node_title:
+                first = (node_title[0].get("metadataParts") or [{}])[0]
+                title = (first.get("text") or {}).get("content", "") or ""
+            if not title:
+                title = _runs_text(node.get("title")) or ""
+
+    return {
+        "ok": True,
+        "channelId": browse_id,
+        "channel": resolved,
+        "title": title or resolved,
+        "source": "youtube-innertube",
+        "items": list(found.values()),
+    }
+
+
+PLAYLIST_ID_RE = re.compile(r"^(PL|UU|OL|FL|RD|LL)[A-Za-z0-9_-]{10,60}$")
+
+
+def yt_playlist(playlist_id: str) -> dict:
+    payload = {
+        "context": {"client": {"clientName": "WEB", "clientVersion": YT_CLIENT_VERSION, "hl": "en", "gl": "US"}},
+        "browseId": "VL" + playlist_id,
+    }
+    document = fetch_innertube("browse", payload)
+    found: dict = {}
+    _collect_tiles(document, found)
+    return {
+        "ok": True,
+        "playlistId": playlist_id,
+        "source": "youtube-innertube",
+        "items": list(found.values()),
+    }
 
 
 def yt_related(video_id: str) -> dict:
@@ -386,7 +671,7 @@ def yt_related(video_id: str) -> dict:
     }
     document = fetch_innertube("next", payload)
     found: dict = {}
-    _collect_videos(document, found)
+    _collect_tiles(document, found)
     found.pop(video_id, None)
     return {"ok": True, "videoId": video_id, "source": "youtube-innertube", "items": list(found.values())}
 
@@ -629,6 +914,18 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/tiktok/user":
             self.api_tiktok_user(query)
             return
+        if path == "/api/yt/channel":
+            self.api_yt_channel(query)
+            return
+        if path == "/api/yt/playlist":
+            self.api_yt_playlist(query)
+            return
+        if path == "/api/yt/shorts":
+            self.api_yt_shorts(query)
+            return
+        if path == "/api/yt/discover":
+            self.api_yt_discover()
+            return
         if path == "/api/capabilities":
             self.api_capabilities()
             return
@@ -681,6 +978,89 @@ class Handler(BaseHTTPRequestHandler):
         CACHE.put(key, result)
         self.json(200, result)
 
+    def api_yt_channel(self, query: dict) -> None:
+        channel = (query.get("c") or [""])[0].strip()
+        if not channel or len(channel) > 80:
+            self.fail(400, "c is required.")
+            return
+
+        key = "yt:channel:" + channel.lower()
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+
+        try:
+            result = yt_channel(channel)
+        except UpstreamError as exc:
+            self.fail(exc.status, exc.message)
+            return
+
+        if not result["items"]:
+            self.fail(404, "That channel returned no public uploads.")
+            return
+
+        CACHE.put(key, result)
+        self.json(200, result)
+
+    def api_yt_playlist(self, query: dict) -> None:
+        playlist_id = (query.get("id") or [""])[0].strip()
+        if not PLAYLIST_ID_RE.match(playlist_id):
+            self.fail(400, "id must be a YouTube playlist id.")
+            return
+
+        key = "yt:playlist:" + playlist_id
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+
+        try:
+            result = yt_playlist(playlist_id)
+        except UpstreamError as exc:
+            self.fail(exc.status, exc.message)
+            return
+
+        if not result["items"]:
+            self.fail(404, "That playlist returned no public items.")
+            return
+
+        CACHE.put(key, result)
+        self.json(200, result)
+
+    def api_yt_shorts(self, query: dict) -> None:
+        term = (query.get("q") or [""])[0].strip()[:120]
+        key = "yt:shorts:" + term.lower()
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+
+        try:
+            result = yt_shorts(term)
+        except UpstreamError as exc:
+            self.fail(exc.status, exc.message)
+            return
+
+        CACHE.put(key, result)
+        self.json(200, result)
+
+    def api_yt_discover(self) -> None:
+        key = "yt:discover"
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+
+        try:
+            result = yt_discover()
+        except UpstreamError as exc:
+            self.fail(exc.status, exc.message)
+            return
+
+        CACHE.put(key, result)
+        self.json(200, result)
+
     # -- api: tiktok creator -------------------------------------------------
 
     def api_tiktok_user(self, query: dict) -> None:
@@ -698,9 +1078,9 @@ class Handler(BaseHTTPRequestHandler):
         embed_url = f"https://www.tiktok.com/embed/@{user}"
         try:
             check_host(embed_url, EMBED_HOSTS)
-            status, _body, _headers = fetch(embed_url, accept="text/html")
+            status, body, _headers = fetch(embed_url, accept="text/html")
         except UpstreamError as exc:
-            self.fail(exc.status, exc.message, upstream=exc.upstream)
+            self.fail(exc.status, str(exc), upstream=exc.upstream)
             return
 
         if status != 200:
@@ -719,10 +1099,23 @@ class Handler(BaseHTTPRequestHandler):
         except (UpstreamError, ValueError):
             profile = {}
 
+        # The creator embed is server-rendered HTML that names its own video ids,
+        # so the ids are parsed here and the front end renders its own grid and
+        # player rather than framing TikTok's page.
+        html = body.decode("utf-8", "ignore")
+        seen = set()
+        videos = []
+        for match in re.finditer(r'"id":"(\d{15,25})"', html):
+            video_id = match.group(1)
+            if video_id not in seen:
+                seen.add(video_id)
+                videos.append({"id": video_id})
+
         result = {
             "ok": True,
             "user": user,
             "embedUrl": embed_url,
+            "videos": videos[:40],
             "title": profile.get("title") or f"@{user}",
             "author": profile.get("author_name") or f"@{user}",
             "authorUrl": profile.get("author_url") or f"https://www.tiktok.com/@{user}",

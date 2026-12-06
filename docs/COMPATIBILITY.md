@@ -29,6 +29,7 @@ to use.
 | `tiktok.com` | 200 | — | `tea-va.bytedance.net www.tiktok.com` | ❌ |
 | `tiktok.com/player/v1/{id}` | 200 | — | — | ✅ |
 | `tiktok.com/embed/v2/{id}` | 200 | — | — | ✅ |
+| `tiktok.com/embed/@user` | 200 | — | — | ✅ (and names its own video ids) |
 | `instagram.com` | 200 | `DENY` | — | ❌ |
 | `instagram.com/p/{code}/embed/` | 200 | `DENY` | — | ❌ |
 | `instagram.com/reel/{code}/embed/` | 200 | `DENY` | — | ❌ |
@@ -88,13 +89,77 @@ authentication. OJBS is built for that case and degrades cleanly for the other o
 
 ---
 
+## Anonymous platform APIs — what actually answers
+
+The framing table above decides what can be *embedded*. This section decides what can be
+*listed*: whether a surface returns real content to a caller with no account, no cookie and
+no key of its own.
+
+### YouTube — `youtubei/v1`
+
+A signed-out youtube.com page talks to `/youtubei/v1/{search,next,browse}` itself. Those
+calls carry a public web key that ships inside every youtube.com page, plus a client name and
+version. There is no account involved and no quota attached to the caller — the same key is
+served to every visitor.
+
+| Call | Result |
+|---|---|
+| `search`, `params=EgIQAQ%3D%3D` (Videos) | **20** videos, id + title + channel + length + views + published |
+| `search`, `params=EgIYAQ%3D%3D` (Shorts) | **28** ids, 25 `shortsLockupViewModel` tiles |
+| `next`, `videoId=…` | **12** related videos |
+| `browse`, channel id + `params=EgZ2aWRlb3M%3D` (Videos tab) | **33** `lockupViewModel` tiles |
+| `browse`, `VL` + playlist id | **10** playlist entries |
+| `navigation/resolve_url` | resolves `@handle` to a `UC…` browse id |
+| `browse`, `FEwhat_to_watch` (home) | **0** items — needs a fully initialised session |
+| `browse`, `FEtrending` / `FEexplore` | **400** |
+
+Consequence: search, Shorts, related, channels and playlists are real. A personalised home
+feed is not obtainable, so OJBS ships a labelled **Discover** grid built from topic searches
+instead of a fabricated recommendation list.
+
+YouTube's own layouts changed shape underneath this: channel and playlist surfaces return
+`lockupViewModel` tiles rather than `videoRenderer`, and Shorts returns
+`shortsLockupViewModel`. The server walks all three shapes, which is why the counts above are
+non-zero where a single-shape parser returned nothing.
+
+### TikTok — creator embed only
+
+| Attempt | Result |
+|---|---|
+| `api/search/general/full` | TLS alert — connection refused at handshake |
+| `api/recommend/item_list` | `{"status_code": 0}` with **no items** |
+| `api/user/detail` | empty body |
+| `tiktok.com/oembed?url=…/@user` | 200 JSON — display name and avatar |
+| `tiktok.com/embed/@user` | 200, server-rendered, **12 unique video ids parseable from the HTML** |
+| `tiktok.com/embed/v2/@user` | 400 — only `/embed/@user` works |
+
+Consequence: OJBS can build a real creator page — parse the ids, fetch oEmbed metadata, play
+each video with the official player — but cannot list a global feed or run a search. Both are
+absent, not hidden.
+
+### Instagram — nothing answers without a session
+
+| Attempt | Result |
+|---|---|
+| `i.instagram.com/api/v1/users/web_profile_info/?username=` | **429** |
+| `instagram.com/{user}/?__a=1&__d=dis` | **403 / 401**, login wall |
+| `instagram.com/api/v1/users/web_profile_info` | **429** |
+| `api.instagram.com/oembed` | 200 but `text/html` login page, not JSON |
+
+Every public read path requires a session cookie. OJBS holds no cookies and will not borrow
+one, so Instagram is a documented hand-off.
+
+---
+
 ## What OJBS deliberately does not do
 
 - It does not strip, rewrite, or forge `X-Frame-Options` or `frame-ancestors`.
 - It does not run a headless browser to render a platform's site and re-serve it as pixels.
 - It does not rotate proxies, residential or otherwise, to defeat rate limits.
 - It does not solve CAPTCHAs.
-- It does not call an authenticated API on your behalf, and holds no API keys.
+- It does not call an authenticated API on your behalf, and holds no account keys. The one
+  credential in the codebase is YouTube's public web key, the string every youtube.com page
+  serves to every visitor; it identifies no user and carries no quota.
 - It does not cache media; every byte of video comes from the platform's own server.
 
 Each of those would be a way around a control a platform set on purpose. The concept is
