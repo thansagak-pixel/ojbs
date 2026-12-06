@@ -54,7 +54,7 @@ here to rendering a platform's own UI, so OJBS does not pretend otherwise.
 | `youtube.com/feeds/videos.xml?channel_id=…` | 200 | `text/xml` | — | ✅ server |
 | `tiktok.com/oembed` | 200 | `application/json` | `*` | ✅ server or browser |
 | `pinterest.com/oembed.json` | 200 | `application/json` | — | ✅ server only |
-| `graph.facebook.com/…/oembed_video` | 200 | `text/javascript` | `*` | ✅ server or browser |
+| `graph.facebook.com/…/oembed_video` | 200 | `application/json` | `*` | ✅ server or browser |
 | `publish.twitter.com/oembed` | 404 | `text/html` | — | ⚠️ needs a real status ID |
 | `api.instagram.com/oembed` | 200 | `text/html` | — | ❌ returns a login page, not JSON |
 | `reddit.com/oembed` | 400 | `text/plain` | — | ❌ does not accept listing URLs |
@@ -74,7 +74,7 @@ gets its own section.
 | `www.reddit.com/r/{sub}/hot.json` | 403 | HTML challenge body, not JSON |
 | `www.reddit.com/search.json` | 403 | same |
 | `api.reddit.com/r/{sub}` | 403 | same |
-| `www.reddit.com/r/{sub}/hot/.rss` | 429 | rate-limited |
+| `www.reddit.com/r/{sub}/hot/.rss` | 404 / 429 | refused or rate-limited; no entries either way |
 | `rss.reddit.com/r/{sub}/hot` | 404 | feed shell, no entries |
 | `old.reddit.com` | 200 | HTML interstitial |
 
