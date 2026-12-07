@@ -22,6 +22,7 @@ Design constraints
 from __future__ import annotations
 
 import gzip
+import html
 import json
 import os
 import re
@@ -56,7 +57,7 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
-VERSION = "1.0.0"
+VERSION = "2.2.0"
 
 _SSL_CTX = ssl.create_default_context()
 
@@ -122,6 +123,54 @@ EMBED_HOSTS = {
 # before the URL is built.
 SUGGEST_HOSTS = {
     "suggestqueries.google.com": [re.compile(r"^/complete/search$")],
+}
+
+# Bluesky's public AppView. These XRPC reads answer anonymously. The documented
+# alias public.api.bsky.app returns 403 for searchPosts, so the host that actually
+# serves the request is the one named here.
+BSKY_HOSTS = {
+    "api.bsky.app": [
+        re.compile(r"^/xrpc/app\.bsky\.feed\.searchPosts$"),
+        re.compile(r"^/xrpc/app\.bsky\.actor\.searchActors$"),
+        re.compile(r"^/xrpc/app\.bsky\.actor\.getProfile$"),
+        re.compile(r"^/xrpc/app\.bsky\.feed\.getAuthorFeed$"),
+    ],
+}
+
+# mastodon.social publishes the standard public Mastodon API. Account lookup,
+# account statuses, tag timelines and trending tags all read without a token.
+# Signed out, its search returns accounts and hashtags only, so status search
+# is not offered.
+MASTO_HOSTS = {
+    "mastodon.social": [
+        re.compile(r"^/api/v1/accounts/lookup$"),
+        re.compile(r"^/api/v1/accounts/[0-9]{1,32}/statuses$"),
+        re.compile(r"^/api/v1/timelines/tag/[A-Za-z0-9_]{1,100}$"),
+        re.compile(r"^/api/v1/trends/tags$"),
+    ],
+}
+
+# Tumblr serves every blog as RSS and renders its search page with the result set
+# embedded in the React Query dehydrated state. Both are public.
+TUMBLR_HOSTS = {
+    "www.tumblr.com": [re.compile(r"^/search/[A-Za-z0-9_%+.\-]{1,120}$")],
+}
+TUMBLR_BLOG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9\-]{0,63}$")
+TUMBLR_RSS_HOST_RE = re.compile(r"^[A-Za-z0-9\-]{1,64}\.tumblr\.com$")
+
+# Dailymotion's public REST API needs no key for video search, channel listing
+# and single-video metadata. Playlists need auth and are not offered.
+DM_HOSTS = {
+    "api.dailymotion.com": [
+        re.compile(r"^/videos$"),
+        re.compile(r"^/video/[A-Za-z0-9]{1,32}$"),
+    ],
+}
+
+# Vimeo refuses anonymous search and listing. Its oEmbed endpoint is public and
+# is the only thing OJBS reads from it.
+VIMEO_HOSTS = {
+    "vimeo.com": [re.compile(r"^/api/oembed\.json$")],
 }
 
 # YouTube's own web client talks to these endpoints. They are public, need no
@@ -734,6 +783,480 @@ def yt_suggest(query: str) -> dict:
     return {"ok": True, "query": query, "source": "youtube-suggest", "items": items}
 
 
+# ---------------------------------------------------------------------------
+# Bluesky
+# ---------------------------------------------------------------------------
+BSKY_RPC = "https://api.bsky.app/xrpc/"
+BSKY_HANDLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.\-]{1,80}$")
+_HTML_TAG_RE = re.compile(r"<[^>]{0,400}>")
+_HTML_BR_RE = re.compile(r"<br\s*/?>|</p\s*>", re.I)
+_HTML_IMG_RE = re.compile(r'<img[^>]{0,300}?src="([^"]{1,500})"', re.I)
+
+
+def strip_html(value: str) -> str:
+    """Turn an upstream HTML fragment into plain text.
+
+    Block breaks become newlines before tags are dropped, and entities are
+    unescaped last so a literal &lt;b&gt; stays visible as text.
+    """
+    text = _HTML_BR_RE.sub("\n", value or "")
+    text = _HTML_TAG_RE.sub("", text)
+    text = html.unescape(text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def html_images(value: str, limit: int = 4) -> list:
+    found = []
+    for match in _HTML_IMG_RE.finditer(value or ""):
+        src = html.unescape(match.group(1))
+        if src.startswith("https://") and src not in found:
+            found.append(src)
+        if len(found) >= limit:
+            break
+    return found
+
+
+def _bsky_get(method: str, params: dict, label: str) -> dict:
+    url = BSKY_RPC + method + "?" + urllib.parse.urlencode(params)
+    check_host(url, BSKY_HOSTS)
+    status, raw, _ = fetch(url, accept="application/json")
+    if status != 200:
+        raise UpstreamError(label + " is unavailable right now.",
+                            424 if status < 500 else 502, upstream=status)
+    try:
+        payload = json.loads(raw.decode("utf-8", "ignore"))
+    except json.JSONDecodeError:
+        raise UpstreamError("Bluesky returned a non-JSON response.", 502, upstream=status)
+    return payload if isinstance(payload, dict) else {}
+
+
+def bsky_post(post: dict) -> dict:
+    """Flatten one app.bsky.feed.defs#postView into the shape the client draws."""
+    record = post.get("record") or {}
+    author = post.get("author") or {}
+    handle = author.get("handle") or ""
+    embed = post.get("embed") or {}
+    kind = embed.get("$type") or ""
+    image = ""
+    video = ""
+    if kind == "app.bsky.embed.images#view":
+        images = embed.get("images") or []
+        if images:
+            image = images[0].get("thumb") or images[0].get("fullsize") or ""
+    elif kind == "app.bsky.embed.video#view":
+        video = embed.get("playlist") or ""
+        image = embed.get("thumbnail") or ""
+    elif kind == "app.bsky.embed.external#view":
+        image = (embed.get("external") or {}).get("thumb") or ""
+    rkey = (post.get("uri") or "").rsplit("/", 1)[-1]
+    return {
+        "id": rkey,
+        "url": ("https://bsky.app/profile/" + handle + "/post/" + rkey) if handle and rkey else "",
+        "text": (record.get("text") or "")[:900],
+        "author": author.get("displayName") or handle,
+        "handle": handle,
+        "avatar": author.get("avatar") or "",
+        "createdAt": record.get("createdAt") or post.get("indexedAt") or "",
+        "likes": post.get("likeCount") or 0,
+        "reposts": post.get("repostCount") or 0,
+        "replies": post.get("replyCount") or 0,
+        "image": image,
+        "video": video,
+        "embedType": kind,
+    }
+
+
+def bsky_search(query: str) -> dict:
+    payload = _bsky_get("app.bsky.feed.searchPosts", {"q": query, "limit": 30},
+                        "Bluesky search")
+    items = [bsky_post(row) for row in (payload.get("posts") or []) if isinstance(row, dict)]
+    return {"ok": True, "query": query, "source": "bluesky-appview", "items": items}
+
+
+def bsky_people(query: str) -> dict:
+    payload = _bsky_get("app.bsky.actor.searchActors", {"q": query, "limit": 12},
+                        "Bluesky people search")
+    actors = []
+    for row in payload.get("actors") or []:
+        handle = row.get("handle") or ""
+        if not handle:
+            continue
+        actors.append({
+            "handle": handle,
+            "name": row.get("displayName") or handle,
+            "avatar": row.get("avatar") or "",
+            "description": (row.get("description") or "")[:280],
+            "url": "https://bsky.app/profile/" + handle,
+        })
+    return {"ok": True, "query": query, "source": "bluesky-appview", "actors": actors}
+
+
+def bsky_profile(handle: str) -> dict:
+    row = _bsky_get("app.bsky.actor.getProfile", {"actor": handle}, "That Bluesky profile")
+    handle = row.get("handle") or handle
+    return {
+        "ok": True,
+        "handle": handle,
+        "name": row.get("displayName") or handle,
+        "description": row.get("description") or "",
+        "avatar": row.get("avatar") or "",
+        "banner": row.get("banner") or "",
+        "followers": row.get("followersCount") or 0,
+        "follows": row.get("followsCount") or 0,
+        "posts": row.get("postsCount") or 0,
+        "url": "https://bsky.app/profile/" + handle,
+        "source": "bluesky-appview",
+    }
+
+
+def bsky_feed(handle: str) -> dict:
+    payload = _bsky_get("app.bsky.feed.getAuthorFeed", {"actor": handle, "limit": 30},
+                        "That Bluesky feed")
+    items = []
+    for entry in payload.get("feed") or []:
+        post = entry.get("post") if isinstance(entry, dict) else None
+        if isinstance(post, dict):
+            items.append(bsky_post(post))
+    return {"ok": True, "actor": handle, "source": "bluesky-appview", "items": items}
+
+
+# ---------------------------------------------------------------------------
+# Mastodon (mastodon.social public API)
+# ---------------------------------------------------------------------------
+MASTO_BASE = "https://mastodon.social"
+MASTO_ACCT_RE = re.compile(r"^[A-Za-z0-9_]{1,40}(@[A-Za-z0-9.\-]{2,80})?$")
+MASTO_TAG_RE = re.compile(r"^[A-Za-z0-9_]{1,100}$")
+
+
+def _masto_get(path: str, params: dict | None, label: str):
+    url = MASTO_BASE + path + ("?" + urllib.parse.urlencode(params) if params else "")
+    check_host(url, MASTO_HOSTS)
+    status, raw, _ = fetch(url, accept="application/json")
+    if status != 200:
+        raise UpstreamError(label + " is unavailable right now.",
+                            424 if status < 500 else 502, upstream=status)
+    try:
+        return json.loads(raw.decode("utf-8", "ignore"))
+    except json.JSONDecodeError:
+        raise UpstreamError("Mastodon returned a non-JSON response.", 502, upstream=status)
+
+
+def masto_status(row: dict) -> dict:
+    account = row.get("account") or {}
+    media = row.get("media_attachments") or []
+    first = media[0] if media and isinstance(media[0], dict) else {}
+    return {
+        "id": str(row.get("id") or ""),
+        "url": row.get("url") or "",
+        "text": strip_html(row.get("content") or "")[:900],
+        "createdAt": row.get("created_at") or "",
+        "author": account.get("display_name") or account.get("acct") or "",
+        "acct": account.get("acct") or "",
+        "avatar": account.get("avatar") or "",
+        "sensitive": bool(row.get("sensitive")),
+        "image": first.get("preview_url") or first.get("url") or "",
+        "media": [{"type": m.get("type") or "", "url": m.get("url") or "",
+                   "preview": m.get("preview_url") or ""}
+                  for m in media[:4] if isinstance(m, dict)],
+        "replies": row.get("replies_count") or 0,
+        "reblogs": row.get("reblogs_count") or 0,
+        "favourites": row.get("favourites_count") or 0,
+    }
+
+
+def masto_tag(tag: str) -> dict:
+    rows = _masto_get("/api/v1/timelines/tag/" + tag, {"limit": 24}, "That hashtag")
+    items = [masto_status(r) for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    return {"ok": True, "tag": tag, "source": "mastodon-public-api", "items": items}
+
+
+def masto_trends() -> dict:
+    rows = _masto_get("/api/v1/trends/tags", {"limit": 12}, "Mastodon trends")
+    tags = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        history = row.get("history") or []
+        uses = history[0].get("uses") if history and isinstance(history[0], dict) else 0
+        tags.append({
+            "name": row.get("name") or "",
+            "url": row.get("url") or "",
+            "uses": uses or 0,
+        })
+    return {"ok": True, "source": "mastodon-public-api", "tags": tags}
+
+
+def masto_account(acct: str) -> dict:
+    row = _masto_get("/api/v1/accounts/lookup", {"acct": acct}, "That Mastodon account")
+    if not isinstance(row, dict):
+        raise UpstreamError("That Mastodon account was not found.", 424)
+    return {
+        "ok": True,
+        "id": str(row.get("id") or ""),
+        "acct": row.get("acct") or acct,
+        "name": row.get("display_name") or row.get("acct") or acct,
+        "avatar": row.get("avatar") or "",
+        "header": row.get("header") or "",
+        "note": strip_html(row.get("note") or "")[:600],
+        "followers": row.get("followers_count") or 0,
+        "following": row.get("following_count") or 0,
+        "statuses": row.get("statuses_count") or 0,
+        "bot": bool(row.get("bot")),
+        "url": row.get("url") or "",
+        "source": "mastodon-public-api",
+    }
+
+
+def masto_account_statuses(account_id: str) -> dict:
+    rows = _masto_get("/api/v1/accounts/" + account_id + "/statuses",
+                      {"limit": 20, "exclude_replies": "false"}, "That Mastodon timeline")
+    items = [masto_status(r) for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    return {"ok": True, "account": account_id, "source": "mastodon-public-api", "items": items}
+
+
+# ---------------------------------------------------------------------------
+# Tumblr
+# ---------------------------------------------------------------------------
+def _json_after(text: str, needle: str, limit: int = 4) -> list:
+    """Decode the JSON value that starts right after each needle occurrence.
+
+    The search page ships its results inside a dehydrated query cache, so the
+    only stable handle is a key name followed by a value. raw_decode is used
+    rather than a regex because the payload is nested and full of escapes.
+    """
+    decoder = json.JSONDecoder()
+    found = []
+    index = 0
+    while len(found) < limit:
+        hit = text.find(needle, index)
+        if hit < 0:
+            break
+        start = hit + len(needle)
+        while start < len(text) and text[start] in " \t\r\n":
+            start += 1
+        try:
+            value, _end = decoder.raw_decode(text, start)
+        except ValueError:
+            index = start + 1
+            continue
+        found.append(value)
+        index = start + 1
+    return found
+
+
+def _tumblr_blocks(content) -> tuple:
+    """Pull plain text and image URLs out of an NPF content block list."""
+    texts = []
+    images = []
+    for block in content if isinstance(content, list) else []:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "text" and isinstance(block.get("text"), str):
+            texts.append(block["text"])
+        elif block.get("type") in ("image", "video"):
+            for media in block.get("media") or []:
+                if isinstance(media, dict):
+                    url = media.get("url") or ""
+                    if url.startswith("https://") and url not in images:
+                        images.append(url)
+    return "\n".join(texts).strip(), images
+
+
+def tumblr_post(item: dict):
+    if not isinstance(item, dict) or not item.get("blogName"):
+        return None
+    blog = item.get("blog") or {}
+    avatar = ""
+    for size in blog.get("avatar") or []:
+        if isinstance(size, dict) and size.get("url"):
+            avatar = size["url"]
+            break
+    body, images = _tumblr_blocks(item.get("content"))
+    summary = strip_html(item.get("summary") or "")
+    tags = [t for t in (item.get("tags") or []) if isinstance(t, str)][:8]
+    return {
+        "id": str(item.get("id") or item.get("idString") or ""),
+        "url": item.get("postUrl") or item.get("shortUrl") or blog.get("url") or "",
+        "blog": item.get("blogName") or "",
+        "blogTitle": blog.get("title") or item.get("blogName") or "",
+        "avatar": avatar,
+        "title": summary[:200],
+        "text": (summary or body)[:900],
+        "image": images[0] if images else "",
+        "images": images[:4],
+        "tags": tags,
+        "date": item.get("date") or "",
+        "timestamp": item.get("timestamp") or 0,
+        "notes": item.get("noteCount") or 0,
+        "type": item.get("originalType") or item.get("type") or "",
+    }
+
+
+def tumblr_search(tag: str) -> dict:
+    url = "https://www.tumblr.com/search/" + urllib.parse.quote(tag, safe="")
+    check_host(url, TUMBLR_HOSTS)
+    status, raw, _ = fetch(url, accept="text/html,application/xhtml+xml")
+    if status != 200:
+        raise UpstreamError("Tumblr search is unavailable right now.",
+                            424 if status < 500 else 502, upstream=status)
+    page = raw.decode("utf-8", "ignore")
+    items = []
+    seen = set()
+    for blob in _json_after(page, '"pages":', 4):
+        for page_obj in blob if isinstance(blob, list) else []:
+            if not isinstance(page_obj, dict):
+                continue
+            for row in page_obj.get("items") or []:
+                post = tumblr_post(row)
+                if post and post["url"] and post["id"] not in seen:
+                    seen.add(post["id"])
+                    items.append(post)
+    return {"ok": True, "tag": tag, "source": "tumblr-search", "items": items[:30]}
+
+
+def tumblr_blog(blog: str) -> dict:
+    if not TUMBLR_BLOG_RE.match(blog):
+        raise UpstreamError("Blog names use letters, digits and hyphens only.", 400)
+    url = "https://" + blog + ".tumblr.com/rss"
+    host = urllib.parse.urlsplit(url).hostname or ""
+    if not TUMBLR_RSS_HOST_RE.match(host):
+        raise UpstreamError("Host not allowlisted: " + host, 403)
+    status, raw, _ = fetch(url, accept="application/rss+xml,application/xml;q=0.9")
+    if status != 200:
+        raise UpstreamError("That Tumblr blog is unavailable.",
+                            424 if status < 500 else 502, upstream=status)
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        raise UpstreamError("Tumblr returned malformed XML.", 502)
+    items = []
+    for node in root.iter("item"):
+        description = node.findtext("description") or ""
+        images = html_images(description)
+        link = (node.findtext("link") or "").strip()
+        title = (node.findtext("title") or "").strip()
+        items.append({
+            "id": link or title,
+            "url": link,
+            "blog": blog,
+            "blogTitle": blog,
+            "avatar": "",
+            "title": title[:200],
+            "text": strip_html(description)[:900],
+            "image": images[0] if images else "",
+            "images": images,
+            "tags": [c.text.strip() for c in node.findall("category")
+                     if c.text and c.text.strip()][:8],
+            "date": (node.findtext("pubDate") or "").strip(),
+            "timestamp": 0,
+            "notes": 0,
+            "type": "rss",
+        })
+    return {"ok": True, "blog": blog, "url": "https://" + blog + ".tumblr.com",
+            "source": "tumblr-rss", "items": items}
+
+
+# ---------------------------------------------------------------------------
+# Dailymotion
+# ---------------------------------------------------------------------------
+DM_ID_RE = re.compile(r"^[A-Za-z0-9]{1,32}$")
+DM_CHANNEL_RE = re.compile(r"^[a-z_]{1,40}$")
+DM_FIELDS = ("id,title,thumbnail_480_url,thumbnail_720_url,duration,"
+             "owner.screenname,owner.url,views_total,url,created_time")
+
+
+def dm_video_row(row: dict) -> dict:
+    return {
+        "id": row.get("id") or "",
+        "title": row.get("title") or "",
+        "thumbnail": row.get("thumbnail_720_url") or row.get("thumbnail_480_url") or "",
+        "duration": row.get("duration") or 0,
+        "author": row.get("owner.screenname") or "",
+        "authorUrl": row.get("owner.url") or "",
+        "views": row.get("views_total") or 0,
+        "url": row.get("url") or ("https://www.dailymotion.com/video/" + (row.get("id") or "")),
+        "createdAt": row.get("created_time") or 0,
+    }
+
+
+def _dm_get(url: str, label: str) -> dict:
+    check_host(url, DM_HOSTS)
+    status, raw, _ = fetch(url, accept="application/json")
+    if status != 200:
+        raise UpstreamError(label + " is unavailable right now.",
+                            424 if status < 500 else 502, upstream=status)
+    try:
+        payload = json.loads(raw.decode("utf-8", "ignore"))
+    except json.JSONDecodeError:
+        raise UpstreamError("Dailymotion returned a non-JSON response.", 502, upstream=status)
+    return payload if isinstance(payload, dict) else {}
+
+
+def dm_search(query: str) -> dict:
+    url = "https://api.dailymotion.com/videos?" + urllib.parse.urlencode(
+        {"search": query, "limit": 30, "fields": DM_FIELDS})
+    payload = _dm_get(url, "Dailymotion search")
+    items = [dm_video_row(r) for r in payload.get("list") or [] if isinstance(r, dict)]
+    return {"ok": True, "query": query, "source": "dailymotion-public-api", "items": items}
+
+
+def dm_channel(channel: str) -> dict:
+    url = "https://api.dailymotion.com/videos?" + urllib.parse.urlencode(
+        {"channel": channel, "limit": 30, "fields": DM_FIELDS})
+    payload = _dm_get(url, "That Dailymotion channel")
+    items = [dm_video_row(r) for r in payload.get("list") or [] if isinstance(r, dict)]
+    return {"ok": True, "channel": channel, "source": "dailymotion-public-api", "items": items}
+
+
+def dm_video(video_id: str) -> dict:
+    url = "https://api.dailymotion.com/video/" + video_id + "?" + urllib.parse.urlencode(
+        {"fields": DM_FIELDS + ",description"})
+    payload = _dm_get(url, "That Dailymotion video")
+    row = dm_video_row(payload)
+    row["description"] = (payload.get("description") or "")[:1200]
+    row["ok"] = True
+    row["source"] = "dailymotion-public-api"
+    return row
+
+
+# ---------------------------------------------------------------------------
+# Vimeo
+#
+# Vimeo refuses anonymous search (api.vimeo.com needs a token and /search answers
+# 403) and its channel pages are JavaScript shells, so single-video oEmbed
+# metadata is the only reachable surface.
+# ---------------------------------------------------------------------------
+VIMEO_ID_RE = re.compile(r"^[0-9]{1,20}$")
+
+
+def vimeo_oembed(url: str) -> dict:
+    target = "https://vimeo.com/api/oembed.json?" + urllib.parse.urlencode({"url": url})
+    check_host(target, VIMEO_HOSTS)
+    status, raw, _ = fetch(target, accept="application/json")
+    if status != 200:
+        raise UpstreamError("Vimeo did not return metadata for that video.",
+                            424 if status < 500 else 502, upstream=status)
+    try:
+        payload = json.loads(raw.decode("utf-8", "ignore"))
+    except json.JSONDecodeError:
+        raise UpstreamError("Vimeo returned a non-JSON response.", 502, upstream=status)
+    return {
+        "ok": True,
+        "title": payload.get("title") or "",
+        "author": payload.get("author_name") or "",
+        "authorUrl": payload.get("author_url") or "",
+        "thumbnail": payload.get("thumbnail_url") or "",
+        "duration": payload.get("duration") or 0,
+        "width": payload.get("width") or 0,
+        "height": payload.get("height") or 0,
+        "url": url,
+        "source": "vimeo-oembed",
+        "playback": "handoff",
+        "note": "Vimeo offers no anonymous search and its player pages refuse framing, "
+                "so this is metadata plus a hand-off to the original video.",
+    }
+
+
 def yt_channel(requested: str) -> dict:
     resolved = requested.strip()
     if not (resolved.startswith("@") or resolved.startswith("UC") or resolved.startswith("c/")):
@@ -1063,6 +1586,45 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/yt/suggest":
             self.api_yt_suggest(query)
             return
+        if path == "/api/bsky/search":
+            self.api_bsky_search(query)
+            return
+        if path == "/api/bsky/people":
+            self.api_bsky_people(query)
+            return
+        if path == "/api/bsky/profile":
+            self.api_bsky_profile(query)
+            return
+        if path == "/api/bsky/feed":
+            self.api_bsky_feed(query)
+            return
+        if path == "/api/masto/tag":
+            self.api_masto_tag(query)
+            return
+        if path == "/api/masto/trends":
+            self.api_masto_trends()
+            return
+        if path == "/api/masto/account":
+            self.api_masto_account(query)
+            return
+        if path == "/api/tumblr/search":
+            self.api_tumblr_search(query)
+            return
+        if path == "/api/tumblr/blog":
+            self.api_tumblr_blog(query)
+            return
+        if path == "/api/dm/search":
+            self.api_dm_search(query)
+            return
+        if path == "/api/dm/channel":
+            self.api_dm_channel(query)
+            return
+        if path == "/api/dm/video":
+            self.api_dm_video(query)
+            return
+        if path == "/api/vimeo":
+            self.api_vimeo(query)
+            return
         if path == "/api/capabilities":
             self.api_capabilities()
             return
@@ -1317,7 +1879,217 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- api: capabilities -------------------------------------------------
 
+    # -- api: bluesky ------------------------------------------------------
+    def api_bsky_search(self, query: dict) -> None:
+        term = (query.get("q") or [""])[0].strip()
+        if not term:
+            self.fail(400, "q is required.")
+            return
+        if len(term) > 120:
+            self.fail(400, "q must be 120 characters or fewer.")
+            return
+        key = "bsky:search:" + term.lower()
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+        result = bsky_search(term)
+        CACHE.put(key, result)
+        self.json(200, result)
+
+    def api_bsky_people(self, query: dict) -> None:
+        term = (query.get("q") or [""])[0].strip()
+        if not term:
+            self.fail(400, "q is required.")
+            return
+        if len(term) > 120:
+            self.fail(400, "q must be 120 characters or fewer.")
+            return
+        key = "bsky:people:" + term.lower()
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+        result = bsky_people(term)
+        CACHE.put(key, result)
+        self.json(200, result)
+
+    def api_bsky_profile(self, query: dict) -> None:
+        actor = (query.get("actor") or [""])[0].strip()
+        if not BSKY_HANDLE_RE.match(actor):
+            self.fail(400, "actor must be a Bluesky handle.")
+            return
+        key = "bsky:profile:" + actor.lower()
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+        result = bsky_profile(actor)
+        CACHE.put(key, result)
+        self.json(200, result)
+
+    def api_bsky_feed(self, query: dict) -> None:
+        actor = (query.get("actor") or [""])[0].strip()
+        if not BSKY_HANDLE_RE.match(actor):
+            self.fail(400, "actor must be a Bluesky handle.")
+            return
+        key = "bsky:feed:" + actor.lower()
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+        result = bsky_feed(actor)
+        CACHE.put(key, result)
+        self.json(200, result)
+
+    # -- api: mastodon -----------------------------------------------------
+    def api_masto_tag(self, query: dict) -> None:
+        tag = (query.get("tag") or [""])[0].strip().lstrip("#")
+        if not MASTO_TAG_RE.match(tag):
+            self.fail(400, "tag must be letters, digits or underscores.")
+            return
+        key = "masto:tag:" + tag.lower()
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+        result = masto_tag(tag)
+        CACHE.put(key, result)
+        self.json(200, result)
+
+    def api_masto_trends(self) -> None:
+        cached = CACHE.get("masto:trends")
+        if cached is not None:
+            self.json(200, cached)
+            return
+        result = masto_trends()
+        CACHE.put("masto:trends", result)
+        self.json(200, result)
+
+    def api_masto_account(self, query: dict) -> None:
+        acct = (query.get("acct") or [""])[0].strip().lstrip("@")
+        if not MASTO_ACCT_RE.match(acct):
+            self.fail(400, "acct must be a Mastodon username, optionally @instance.")
+            return
+        key = "masto:acct:" + acct.lower()
+        cached = CACHE.get(key)
+        if cached is None:
+            profile = masto_account(acct)
+            if not profile.get("id") or not profile["id"].isdigit():
+                raise UpstreamError("That Mastodon account has no usable id.", 424)
+            profile["items"] = masto_account_statuses(profile["id"]).get("items", [])
+            cached = profile
+            CACHE.put(key, cached)
+        self.json(200, cached)
+
+    # -- api: tumblr -------------------------------------------------------
+    def api_tumblr_search(self, query: dict) -> None:
+        tag = (query.get("tag") or [""])[0].strip().lstrip("#")
+        if not tag or len(tag) > 100:
+            self.fail(400, "tag is required and must be 100 characters or fewer.")
+            return
+        key = "tumblr:search:" + tag.lower()
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+        result = tumblr_search(tag)
+        CACHE.put(key, result)
+        self.json(200, result)
+
+    def api_tumblr_blog(self, query: dict) -> None:
+        blog = (query.get("name") or [""])[0].strip().lower()
+        if not TUMBLR_BLOG_RE.match(blog):
+            self.fail(400, "name must be a Tumblr blog name.")
+            return
+        key = "tumblr:blog:" + blog
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+        result = tumblr_blog(blog)
+        CACHE.put(key, result)
+        self.json(200, result)
+
+    # -- api: dailymotion --------------------------------------------------
+    def api_dm_search(self, query: dict) -> None:
+        term = (query.get("q") or [""])[0].strip()
+        if not term:
+            self.fail(400, "q is required.")
+            return
+        if len(term) > 120:
+            self.fail(400, "q must be 120 characters or fewer.")
+            return
+        key = "dm:search:" + term.lower()
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+        result = dm_search(term)
+        CACHE.put(key, result)
+        self.json(200, result)
+
+    def api_dm_channel(self, query: dict) -> None:
+        channel = (query.get("c") or [""])[0].strip().lower()
+        if not DM_CHANNEL_RE.match(channel):
+            self.fail(400, "c must be a Dailymotion channel name.")
+            return
+        key = "dm:channel:" + channel
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+        result = dm_channel(channel)
+        CACHE.put(key, result)
+        self.json(200, result)
+
+    def api_dm_video(self, query: dict) -> None:
+        video_id = (query.get("id") or [""])[0].strip()
+        if not DM_ID_RE.match(video_id):
+            self.fail(400, "id must be a Dailymotion video id.")
+            return
+        key = "dm:video:" + video_id
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+        result = dm_video(video_id)
+        CACHE.put(key, result)
+        self.json(200, result)
+
+    # -- api: vimeo --------------------------------------------------------
+    def api_vimeo(self, query: dict) -> None:
+        raw_url = (query.get("url") or [""])[0].strip()
+        if not raw_url:
+            self.fail(400, "url is required.")
+            return
+        parsed = urllib.parse.urlsplit(raw_url)
+        if parsed.scheme not in ("http", "https"):
+            self.fail(400, "URL must be absolute and use http(s).")
+            return
+        if (parsed.hostname or "").lower() not in ("vimeo.com", "www.vimeo.com"):
+            self.fail(400, "Only vimeo.com video URLs are accepted.", host=parsed.hostname)
+            return
+        if not parsed.path.strip("/"):
+            self.fail(400, "Provide a Vimeo video URL, not the homepage.")
+            return
+        canonical = "https://vimeo.com" + parsed.path
+        key = "vimeo:" + canonical
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+        result = vimeo_oembed(canonical)
+        CACHE.put(key, result)
+        self.json(200, result)
+
     def api_capabilities(self) -> None:
+        """The measured state of every platform, served so the UI never guesses.
+
+        Each row records what was actually reachable anonymously: search, feed,
+        profile and how playback is delivered. "none" means measured and absent,
+        never untried.
+        """
         self.json(
             200,
             {
@@ -1329,8 +2101,51 @@ class Handler(BaseHTTPRequestHandler):
                     "facebook-video",
                     "facebook-page",
                 ],
-                "metadataOnly": ["instagram", "x", "reddit", "pinterest", "youtube-channel"],
-                "notes": "Embeddability was measured from live X-Frame-Options and CSP frame-ancestors headers.",
+                "metadataOnly": ["instagram", "x", "reddit", "pinterest", "youtube-channel",
+                                 "vimeo", "threads"],
+                "platforms": [
+                    {"id": "youtube", "name": "YouTube", "search": "yes", "feed": "yes",
+                     "profile": "yes", "playback": "embed",
+                     "note": "Search, Shorts, channels, playlists and related videos over public endpoints."},
+                    {"id": "tiktok", "name": "TikTok", "search": "none", "feed": "profile-only",
+                     "profile": "yes", "playback": "embed",
+                     "note": "No anonymous search. Creator embed pages list public videos and play inline."},
+                    {"id": "bluesky", "name": "Bluesky", "search": "yes", "feed": "yes",
+                     "profile": "yes", "playback": "handoff",
+                     "note": "Public AppView reads. Video posts expose a public HLS playlist."},
+                    {"id": "mastodon", "name": "Mastodon", "search": "hashtags-only", "feed": "yes",
+                     "profile": "yes", "playback": "handoff",
+                     "note": "mastodon.social public API. Signed-out search returns accounts and tags, not statuses."},
+                    {"id": "tumblr", "name": "Tumblr", "search": "yes", "feed": "yes",
+                     "profile": "yes", "playback": "handoff",
+                     "note": "Blog RSS plus the result set embedded in the public search page."},
+                    {"id": "dailymotion", "name": "Dailymotion", "search": "yes", "feed": "yes",
+                     "profile": "none", "playback": "handoff",
+                     "note": "Public REST API, no key. Playback is HLS only and the embed endpoint refused this client."},
+                    {"id": "vimeo", "name": "Vimeo", "search": "none", "feed": "none",
+                     "profile": "none", "playback": "handoff",
+                     "note": "oEmbed metadata for a single video. Anonymous search and listings are refused."},
+                    {"id": "reddit", "name": "Reddit", "search": "none", "feed": "ip-dependent",
+                     "profile": "none", "playback": "handoff",
+                     "note": "Public JSON and Atom listings. Datacentre IPs are blocked; a residential host answers normally."},
+                    {"id": "instagram", "name": "Instagram", "search": "none", "feed": "none",
+                     "profile": "none", "playback": "blocked",
+                     "note": "Every anonymous public read is refused and embedding is denied by header."},
+                    {"id": "threads", "name": "Threads", "search": "none", "feed": "none",
+                     "profile": "none", "playback": "none",
+                     "note": "Serves a JavaScript shell with no post payload and has no oEmbed endpoint. Unsupported."},
+                    {"id": "facebook", "name": "Facebook", "search": "none", "feed": "none",
+                     "profile": "embed", "playback": "embed",
+                     "note": "Video and page plugins embed; there is no anonymous search or listing."},
+                    {"id": "x", "name": "X", "search": "none", "feed": "none",
+                     "profile": "none", "playback": "handoff",
+                     "note": "oEmbed metadata only; the publishing endpoint is the sole anonymous surface."},
+                    {"id": "pinterest", "name": "Pinterest", "search": "none", "feed": "none",
+                     "profile": "none", "playback": "handoff",
+                     "note": "oEmbed metadata for a single pin."},
+                ],
+                "notes": "Every row was measured from this host with no account, token or cookie. "
+                         "Embeddability comes from live X-Frame-Options and CSP frame-ancestors headers.",
             },
         )
 

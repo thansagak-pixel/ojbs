@@ -99,6 +99,19 @@ Rendering is where the honesty lives. Each renderer states what it is doing:
   answers a keyless search, so it is the only one that gets an in-app result list.
 - `blocked` names the specific header that refused the request, per platform, and offers a
   clean hand-off.
+- `bskyhome`, `bskysearch` and `bskyprofile` share `socialCard` and `socialFeed`. Search runs
+  the people query and the post query in parallel into two hosts, so a slow one does not hold
+  the other. A profile draws its banner through `style.backgroundImage` on an `https://`-only
+  URL rather than through a `style` attribute, so upstream text cannot become CSS.
+- `mastohome`, `mastotag` and `mastoacct` use the same card. The home page states on the page
+  that signed-out search is hashtags-and-accounts only; the search tab repeats it.
+- `tumblrhome`, `tumblrsearch` and `tumblrblog` render the same card with tags as chips.
+- `dmhome`, `dmsearch` and `dmvideo` render a video grid and a watch page. The watch page says
+  why playback hands off instead of framing a player that will not load.
+- `vimeo` renders one metadata card and the same explanation.
+- `platforms` fetches `/api/capabilities` and draws the measured matrix. Rows that resolve open
+  their platform; rows that do not are inert. The value cells are coloured by state, so the
+  table reads at a glance without hiding a "none".
 
 ### Platform skins
 
@@ -203,8 +216,43 @@ avatar and the verified/private flags are read from the same blob with `_json_fi
 `EMBED_HOSTS` and the handle against `TIKTOK_USER_RE`, so the host and the path are both fixed
 before the request exists.
 
-Neither client forwards a cookie, keeps a session, or accepts a caller-supplied URL. They are
-the same trust boundary as the allowlist, expressed as a literal instead of a table.
+**Bluesky.** `api.bsky.app/xrpc/` serves four public reads: `app.bsky.feed.searchPosts`,
+`app.bsky.actor.searchActors`, `app.bsky.actor.getProfile` and `app.bsky.feed.getAuthorFeed`.
+The method name is chosen in code and the path shapes live in `BSKY_HOSTS`, so the host and
+path are fixed before the request exists; only the query string carries caller input, and it is
+URL-encoded. Worth knowing: the documented alias `public.api.bsky.app` answers **403** to
+`searchPosts`, which is why the working host is the one hard-coded. `bsky_post` flattens a
+`postView` into one row — text, author, handle, avatar, counts, and the first image, video
+playlist or external thumb depending on the embed `$type` — so search and author feeds render
+through the same card.
+
+**Mastodon.** `mastodon.social` serves the standard public API. `MASTO_HOSTS` pins
+`accounts/lookup`, `accounts/{id}/statuses`, `timelines/tag/{tag}` and `trends/tags`; the
+account id is validated as digits before it is interpolated into the path, and the tag is
+restricted to `[A-Za-z0-9_]` so it cannot escape the segment. Status HTML is reduced to text by
+`strip_html`, which turns block breaks into newlines *before* stripping tags and unescapes
+entities last. Signed-out `/api/v2/search` returns accounts and hashtags only, so no status
+search is offered.
+
+**Tumblr.** Two surfaces, two parsers. `/<blog>.tumblr.com/rss` is RSS 2.0; the blog name is
+checked against `TUMBLR_BLOG_RE` and the resulting hostname against `TUMBLR_RSS_HOST_RE`, which
+is how a dynamic subdomain is allowlisted without opening the whole domain. `www.tumblr.com/search/<tag>`
+ships its results inside the React Query dehydrated state, so `_json_after` finds `"pages":` and
+runs `json.JSONDecoder().raw_decode` from the value's first byte — a regex would break on the
+nested, escaped payload. Each item's NPF `content` blocks are walked for `text` and `image`
+media, which is where the captions and images actually live.
+
+**Dailymotion.** `api.dailymotion.com/videos` and `/video/{id}` need no key. The id is checked
+against `DM_ID_RE` and the channel against `DM_CHANNEL_RE`; the field list is a literal, so a
+caller cannot ask the API for arbitrary fields. Playlists need auth and are not offered.
+
+**Vimeo.** `vimeo.com/api/oembed.json` is the only reachable surface. `/api/vimeo` accepts only a
+`vimeo.com` video URL, rebuilds the canonical `https://vimeo.com<path>` itself, and hands that to
+`VIMEO_HOSTS`. No caller-supplied host ever reaches `fetch`.
+
+None of these clients forwards a cookie, keeps a session, or accepts a caller-supplied URL.
+They are the same trust boundary as the allowlist, expressed as a literal plus a validator
+instead of a table entry.
 
 ### 4. Normalisation
 

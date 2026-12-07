@@ -17,9 +17,11 @@ change that.
 
 **What works:** opening and playing public content from platforms that publish an embed
 surface (YouTube, TikTok, Facebook video/page, plus metadata for X, Pinterest, Reddit),
-searching and browsing real feeds where a platform publishes a public feed (YouTube
-channels, Reddit listings), and a genuine browser shell with tabs, history, bookmarks,
-back/forward, dark mode, and a local on-device state store.
+searching and browsing real feeds where a platform publishes a public surface — YouTube,
+Bluesky, Mastodon, Tumblr and Dailymotion all answer anonymous search and listing requests
+from this server, and Reddit listings answer from a residential connection — plus a genuine
+browser shell with tabs, history, bookmarks, recently-watched, back/forward, dark mode, and
+a local on-device state store.
 
 **What cannot work:** rendering *another platform's own site* inside this one. Every major
 platform sends `X-Frame-Options: SAMEORIGIN` or `X-Frame-Options: DENY`, or a Content
@@ -58,6 +60,12 @@ public profile.
 | **Reddit** | ❌ | ✅ * | ✅ * | ✅ * | Reddit refuses to be framed (`SAMEORIGIN`). Its `.json` and `.rss` endpoints are the legitimate anonymous read path and OJBS uses them — see the note below, because whether they answer depends on **where the server runs**. |
 | **Pinterest** | ❌ | ❌ | ⚠️ hand-off | ❌ | `X-Frame-Options: SAMEORIGIN` plus `frame-ancestors 'self'`. `/oembed.json` works and returns real JSON, but sends no CORS header, so it must be fetched server-side — which is exactly what OJBS's proxy does. |
 | **Instagram** | ❌ | ❌ | ⚠️ hand-off | ❌ | The hardest block: `X-Frame-Options: DENY` on the site **and** on `/p/{code}/embed/` and `/reel/{code}/embed/`. The legacy `api.instagram.com/oembed` now returns an HTML login page instead of JSON. Nothing is embeddable, so OJBS hands off. |
+| **Bluesky** | ⚠️ hand-off | ✅ search + author feed | ✅ in-app | ✅ profile + feed | The best new integration. `api.bsky.app` answers `searchPosts`, `searchActors`, `getProfile` and `getAuthorFeed` with no token. Note the host: the documented alias `public.api.bsky.app` returns **403** for `searchPosts`, so OJBS calls the host that actually serves the request. Video posts expose a public HLS playlist on `video.bsky.app`; playback is a hand-off because OJBS ships no HLS player. |
+| **Mastodon** | ⚠️ hand-off | ✅ tag + account | ⚠️ hashtags only | ✅ account + statuses | `mastodon.social` serves the standard public API: `accounts/lookup`, `accounts/{id}/statuses`, `timelines/tag/{tag}` and `trends/tags` all answer without a token. Signed-out `/api/v2/search` returns **accounts and hashtags, never statuses**, and `/api/v1/search` no longer exists — so OJBS browses by tag and by account and says exactly that instead of showing an empty search box. |
+| **Tumblr** | ⚠️ hand-off | ✅ tag search + blog RSS | ✅ in-app | ✅ blog feed | Two public surfaces. Every blog serves `/<blog>.tumblr.com/rss` (RSS 2.0, ~20 items, media inside the HTML `description`). `www.tumblr.com/search/<tag>` is server-rendered and carries its result set inside the React Query dehydrated state — 22 real posts with ids, captions, `postUrl`, tags and NPF image blocks — so tag search works without an API key. `api.tumblr.com` itself answers 401 without one. |
+| **Dailymotion** | ⚠️ hand-off | ✅ search + channels | ✅ in-app | ❌ | `api.dailymotion.com` needs no key for `/videos?search=` and `/videos?channel=`. Playlists need auth and are not offered. Playback is HLS only (`player/metadata` returns a single `application/x-mpegURL` entry, no progressive MP4) and `dailymotion.com/embed/video/` answered **403** to this client, so a video opens with full metadata and a hand-off. |
+| **Vimeo** | ❌ | ❌ | ❌ | ❌ | `api.vimeo.com` needs a token and `vimeo.com/search` answers **403**; channel pages are JavaScript shells. The only reachable surface is `vimeo.com/api/oembed.json`, which returns real metadata for one video. OJBS shows that metadata and hands off. |
+| **Threads** | ❌ | ❌ | ❌ | ❌ | Measured and unsupported. `threads.net/@user` returns a 281 KB SPA shell with zero `og:` tags and zero post payload in its 29 JSON blobs; a post URL returns the identical shell. There is no oEmbed endpoint (`/api/oembed` → 404). Nothing anonymous exists to build on. |
 
 `*` Reddit: the endpoint is public and unauthenticated, but Reddit rate-limits and IP-blocks
 **anonymous** traffic from datacentre ranges. From a laptop on a home connection it answers
@@ -102,6 +110,38 @@ it is the single most likely thing to look broken on first deploy — see
   video ids, and renders **its own** creator grid that plays each one in place.
 - TikTok offers no anonymous feed and no anonymous search. OJBS says that plainly on the
   creator page instead of inventing a feed.
+
+**Bluesky**
+- **Search posts** in-app and read them as a real feed: text, images, avatars, like and
+  repost counts, timestamps.
+- **People search** as a chip strip; tap a handle to open that account.
+- **Profiles** with banner, avatar, bio, post/follower/following counts, and the author's
+  recent feed below.
+- Handles work in the address bar: paste `bsky.app/profile/…` or type `ojbs://bsky/<handle>`.
+
+**Mastodon**
+- **Trending tags** from mastodon.social on the home page, each one opening its timeline.
+- **Tag timelines** as real status cards with author, instance-qualified handle, media and
+  engagement counts.
+- **Accounts** by username or `user@instance`, with bio, counts and recent statuses.
+- Search is hashtag-and-account only because that is all the instance returns signed out;
+  the UI says so on the tab rather than showing a search box that silently fails.
+
+**Tumblr**
+- **Tag search** in-app. Results come from the public search page's embedded state, so you
+  get real posts with captions, images, tags, note counts and links back to the post.
+- **Blog feeds** over RSS: open any blog by name and read its recent posts.
+- `<blog>.tumblr.com` and `tumblr.com/<blog>` both route to the blog page.
+
+**Dailymotion**
+- **Search and channel browsing** in-app: real titles, thumbnails, durations, uploaders and
+  view counts, 30 results a page.
+- **Video pages** carry the full description and metadata plus a hand-off, because playback
+  is HLS-only and the embed endpoint refused this client.
+
+**Vimeo**
+- Metadata card for any `vimeo.com/<id>` URL: title, author, duration, thumbnail.
+- No search, no feed, no profile — Vimeo refuses all three anonymously, and the page says so.
 
 **Everything else**
 - Watch Facebook videos and show a Facebook page in-app.
@@ -245,6 +285,19 @@ successful upstream reads.
 | `GET /api/yt/discover` | The Discover grid: public videos gathered across topic searches. |
 | `GET /api/yt/suggest?q=` | YouTube autocomplete suggestions for the search box. Queries under two characters return an empty list. |
 | `GET /api/tiktok/user?user=` | A public TikTok creator: display name, avatar, bio, follower/like/following counts, verified and private flags, and the recent videos with their captions, parsed from the creator embed. |
+| `GET /api/bsky/search?q=` | Public Bluesky post search — text, author, handle, avatar, counts, first image, video playlist, permalink. |
+| `GET /api/bsky/people?q=` | Bluesky actor search — handle, display name, avatar, bio. |
+| `GET /api/bsky/profile?actor=` | A Bluesky profile: name, bio, avatar, banner, post/follower/following counts. |
+| `GET /api/bsky/feed?actor=` | A Bluesky account's author feed, normalised like search rows. |
+| `GET /api/masto/tag?tag=` | A mastodon.social hashtag timeline as status rows with media and counts. |
+| `GET /api/masto/trends` | The instance's trending tags with use counts. |
+| `GET /api/masto/account?acct=` | A Mastodon account (username or `user@instance`) plus its recent statuses. |
+| `GET /api/tumblr/search?tag=` | Tumblr tag search, decoded from the public search page's embedded result state. |
+| `GET /api/tumblr/blog?name=` | A Tumblr blog's RSS feed as normalised post rows. |
+| `GET /api/dm/search?q=` | Dailymotion video search over the keyless public API. |
+| `GET /api/dm/channel?c=` | A Dailymotion channel's recent videos. |
+| `GET /api/dm/video?id=` | One Dailymotion video's metadata and description. |
+| `GET /api/vimeo?url=` | Vimeo oEmbed metadata for a single `vimeo.com` video URL. |
 
 ### Routes
 
@@ -264,7 +317,20 @@ The address bar understands these. Anything else is treated as a search.
 | `ojbs://ttu/@handle` or `ojbs://ttuser/@handle` | TikTok creator profile |
 | `ojbs://fb/<path>` | Facebook page or video |
 | `ojbs://rd/<sub>?sort=hot` | Reddit listing |
-| `ojbs://search?q=…` | Search hand-off |
+| `ojbs://search?q=…` | Unified search, tabbed (YouTube, TikTok, Bluesky, Mastodon, Tumblr, Dailymotion, Reddit, Instagram) |
+| `ojbs://platforms` | Measured capability matrix |
+| `ojbs://bsky` | Bluesky Discover |
+| `ojbs://bsky/search/<query>` | Bluesky post + people search |
+| `ojbs://bsky/<handle>` | Bluesky profile and feed |
+| `ojbs://masto` | Mastodon Discover (trending tags) |
+| `ojbs://masto/tag/<tag>` | Mastodon tag timeline |
+| `ojbs://masto/<acct>` | Mastodon account and statuses |
+| `ojbs://tumblr` | Tumblr Discover |
+| `ojbs://tumblr/tag/<tag>` | Tumblr tag search |
+| `ojbs://tumblr/<blog>` | Tumblr blog RSS feed |
+| `ojbs://dm` | Dailymotion Discover |
+| `ojbs://dm/search/<query>` | Dailymotion search |
+| `ojbs://dm/v/<id>` | Dailymotion video |
 | `r/subreddit`, `@handle`, `yt:ID`, `tt:ID` | Shorthand |
 | any URL or bare domain | Routed by platform |
 
@@ -274,12 +340,13 @@ The address bar understands these. Anything else is treated as a search.
 
 1. **Platform sites cannot be framed.** `X-Frame-Options` and CSP `frame-ancestors` are
    enforced by *your browser*, not by this app. OJBS cannot and will not defeat them.
-2. **Anonymous search exists on exactly one platform.** YouTube's web client searches
-   without an account, so OJBS searches YouTube in-app. TikTok, Instagram, X and Pinterest
+2. **Anonymous search exists on some platforms, not all.** YouTube, Bluesky, Tumblr and
+   Dailymotion answer search without an account, so OJBS searches them in-app. Mastodon
+   answers hashtags and accounts but not statuses. TikTok, Instagram, X, Vimeo and Threads
    do not: every keyless search request they receive is answered with an error, an empty
    payload or a login page. OJBS does not solve CAPTCHAs, does not replay cookies and does
-   not sign in for you, so those open the platform with the query filled in. Search on
-   four of five platforms is a hand-off, and calling it anything else would be a lie.
+   not sign in for you, so those open the platform with the query filled in. Calling a
+   hand-off a search would be a lie, so the UI labels it as one.
 3. **Feeds are limited to what is published.** YouTube channels and Reddit communities
    publish feed endpoints. Instagram, TikTok and Pinterest do not publish an anonymous
    feed at all.
@@ -292,7 +359,15 @@ The address bar understands these. Anything else is treated as a search.
    functional difference from using the site.
 7. **oEmbed is metadata, not content.** A Pinterest card is a title and an image, not the
    interactive pin. X is the same.
-8. **Upstream endpoints change without notice.** Platforms retire or gate these regularly.
+8. **Playback is a hand-off on Bluesky, Mastodon, Tumblr, Dailymotion and Vimeo.** OJBS
+   ships no HLS player and no dependency tree, and each of those platforms either serves
+   HLS only, refuses framing, or both. Their content is shown as cards with real metadata
+   and a one-click link to the original, which is the honest ceiling without adding a
+   player library or defeating a framing header.
+9. **Threads has no anonymous surface at all.** It was measured, not assumed: the page is a
+   JavaScript shell with no post payload and no oEmbed endpoint. It is listed as unsupported
+   rather than half-built.
+10. **Upstream endpoints change without notice.** Platforms retire or gate these regularly.
    The compatibility table records what was measured on the date in
    [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md); re-run the probes there if something
    stops working.

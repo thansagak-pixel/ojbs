@@ -13,6 +13,7 @@
 
 var STORE_KEY = 'ojbs.state.v1';
 var MAX_HISTORY = 400;
+var MAX_RECENT = 24;
 var MAX_RESULTS = 48;
 
 var state = {
@@ -21,6 +22,7 @@ var state = {
   activeId: null,
   history: [],
   bookmarks: [],
+  recent: [],
   panel: 'history'
 };
 
@@ -33,7 +35,13 @@ var PLATFORMS = {
   facebook: { name: 'Facebook', color: '#1877f2', home: 'https://www.facebook.com' },
   x: { name: 'X', color: '#8b98a5', home: 'https://x.com' },
   reddit: { name: 'Reddit', color: '#ff4500', home: 'https://www.reddit.com' },
-  pinterest: { name: 'Pinterest', color: '#e60023', home: 'https://www.pinterest.com' }
+  pinterest: { name: 'Pinterest', color: '#e60023', home: 'https://www.pinterest.com' },
+  bluesky: { name: 'Bluesky', color: '#0a7aff', home: 'https://bsky.app' },
+  mastodon: { name: 'Mastodon', color: '#6364ff', home: 'https://mastodon.social' },
+  tumblr: { name: 'Tumblr', color: '#36465d', home: 'https://www.tumblr.com' },
+  dailymotion: { name: 'Dailymotion', color: '#00aaff', home: 'https://www.dailymotion.com' },
+  vimeo: { name: 'Vimeo', color: '#1ab7ea', home: 'https://vimeo.com' },
+  threads: { name: 'Threads', color: '#8b98a5', home: 'https://www.threads.net' }
 };
 
 /* --------------------------------------------------------------- helpers */
@@ -97,6 +105,12 @@ function detectPlatform(url) {
   if (h === 'x.com' || /(^|\.)twitter\.com$/.test(h)) return 'x';
   if (/(^|\.)reddit\.com$/.test(h) || h === 'redd.it') return 'reddit';
   if (/(^|\.)pinterest\.com$/.test(h) || h === 'pin.it') return 'pinterest';
+  if (/(^|\.)bsky\.app$/.test(h)) return 'bluesky';
+  if (/(^|\.)mastodon\.social$/.test(h)) return 'mastodon';
+  if (/(^|\.)tumblr\.com$/.test(h)) return 'tumblr';
+  if (/(^|\.)dailymotion\.com$/.test(h) || h === 'dai.ly') return 'dailymotion';
+  if (/(^|\.)vimeo\.com$/.test(h)) return 'vimeo';
+  if (/(^|\.)threads\.(net|com)$/.test(h)) return 'threads';
   return null;
 }
 
@@ -123,6 +137,7 @@ function save() {
     var slim = {
       theme: state.theme,
       history: state.history.slice(0, MAX_HISTORY),
+      recent: state.recent.slice(0, MAX_RECENT),
       bookmarks: state.bookmarks,
       tabs: state.tabs.map(function (t) {
         return { id: t.id, title: t.title, input: t.input, platform: t.platform };
@@ -140,6 +155,7 @@ function load() {
     var data = JSON.parse(raw);
     if (data.theme) state.theme = data.theme;
     if (Array.isArray(data.history)) state.history = data.history.slice(0, MAX_HISTORY);
+    if (Array.isArray(data.recent)) state.recent = data.recent.slice(0, MAX_RECENT);
     if (Array.isArray(data.bookmarks)) state.bookmarks = data.bookmarks;
     if (Array.isArray(data.tabs) && data.tabs.length) {
       state.tabs = data.tabs.map(function (t) {
@@ -217,6 +233,12 @@ var HEAD_ALIAS = {
   shorts: 'shorts',
   pl: 'pl', playlist: 'pl',
   ttu: 'ttu', ttuser: 'ttu',
+  bsky: 'bsky', bluesky: 'bsky',
+  masto: 'masto', mastodon: 'masto',
+  tumblr: 'tumblr',
+  dm: 'dm', dailymotion: 'dm',
+  vimeo: 'vimeo',
+  platforms: 'platforms', all: 'platforms', matrix: 'platforms',
   yt: 'yt', ytdiscover: 'discover', discover: 'discover'
 };
 
@@ -260,6 +282,49 @@ function parseInput(raw) {
     if (head === 'pl') return { kind: 'playlist', id: parts[1] || '' };
     if (head === 'ttu') return { kind: 'ttuser', user: decodeURIComponent(parts[1] || '') };
     if (head === 'discover') return { kind: 'discover' };
+    if (head === 'platforms') return { kind: 'platforms' };
+    if (head === 'bsky') {
+      var bTail = parts.slice(1);
+      if (bTail[0] && bTail[0].toLowerCase() === 'search') {
+        return { kind: 'bskysearch', q: decodeURIComponent(bTail.slice(1).join('/')) };
+      }
+      if (!bTail.length) return { kind: 'bskyhome' };
+      return { kind: 'bskyprofile', handle: decodeURIComponent(bTail.join('/')) };
+    }
+    if (head === 'masto') {
+      var mTail = parts.slice(1);
+      if (mTail[0] && mTail[0].toLowerCase() === 'tag') {
+        return { kind: 'mastotag', tag: decodeURIComponent(mTail.slice(1).join('/')) };
+      }
+      if (!mTail.length) return { kind: 'mastohome' };
+      return { kind: 'mastoacct', acct: decodeURIComponent(mTail.join('/')) };
+    }
+    if (head === 'tumblr') {
+      var tTail = parts.slice(1);
+      if (tTail[0] && tTail[0].toLowerCase() === 'tag') {
+        return { kind: 'tumblrsearch', tag: decodeURIComponent(tTail.slice(1).join('/')) };
+      }
+      if (!tTail.length) return { kind: 'tumblrhome' };
+      return { kind: 'tumblrblog', blog: decodeURIComponent(tTail.join('/')) };
+    }
+    if (head === 'dm') {
+      var dTail = parts.slice(1);
+      if (dTail[0] && dTail[0].toLowerCase() === 'search') {
+        return { kind: 'dmsearch', q: decodeURIComponent(dTail.slice(1).join('/')) };
+      }
+      if (dTail[0] && (dTail[0].toLowerCase() === 'v' || dTail[0].toLowerCase() === 'video')) {
+        return { kind: 'dmvideo', id: dTail[1] || '' };
+      }
+      if (!dTail.length) return { kind: 'dmhome' };
+      return { kind: 'dmvideo', id: dTail[0] };
+    }
+    if (head === 'vimeo') {
+      var vUrl = qs.get('url');
+      if (vUrl) return { kind: 'vimeo', url: vUrl };
+      var vId = parts.slice(1).join('/');
+      if (vId) return { kind: 'vimeo', url: 'https://vimeo.com/' + vId };
+      return { kind: 'platforms' };
+    }
     if (head === 'ig' || head === 'instagram') return { kind: 'instagram', user: decodeURIComponent(parts[1] || '') };
     if (head === 'fb') {
       return { kind: 'facebook', target: decodeURIComponent(parts.slice(1).join('/') || '') };
@@ -362,6 +427,45 @@ function routeForUrl(url) {
   if (platform === 'x' || platform === 'instagram') {
     return { kind: 'oembed', url: url, platform: platform };
   }
+  if (platform === 'bluesky') {
+    var bm = u.pathname.match(/^\/profile\/([A-Za-z0-9.\-]{1,80})/);
+    if (bm) return { kind: 'bskyprofile', handle: bm[1] };
+    return { kind: 'bskyhome' };
+  }
+  if (platform === 'mastodon') {
+    var mm = u.pathname.match(/^\/@([A-Za-z0-9_.\-]{1,64})\/?$/);
+    if (mm) return { kind: 'mastoacct', acct: mm[1] };
+    var mt = u.pathname.match(/^\/tags\/([A-Za-z0-9_]{1,100})/);
+    if (mt) return { kind: 'mastotag', tag: mt[1] };
+    return { kind: 'mastohome' };
+  }
+  if (platform === 'tumblr') {
+    if (/\.tumblr\.com$/.test(u.hostname)) {
+      return { kind: 'tumblrblog', blog: u.hostname.split('.')[0] };
+    }
+    var tb = u.pathname.match(/^\/([A-Za-z0-9][A-Za-z0-9\-]{0,63})\/?$/);
+    if (tb && tb[1] !== 'search') return { kind: 'tumblrblog', blog: tb[1] };
+    var ts = u.pathname.match(/^\/search\/([^/]+)/);
+    if (ts) return { kind: 'tumblrsearch', tag: decodeURIComponent(ts[1]) };
+    return { kind: 'tumblrhome' };
+  }
+  if (platform === 'dailymotion') {
+    var dv = u.pathname.match(/^\/video\/([A-Za-z0-9]{1,32})/);
+    if (dv) return { kind: 'dmvideo', id: dv[1] };
+    if (u.hostname === 'dai.ly') {
+      var ds = u.pathname.split('/').filter(Boolean)[0];
+      if (ds) return { kind: 'dmvideo', id: ds };
+    }
+    return { kind: 'dmhome' };
+  }
+  if (platform === 'vimeo') {
+    var vi = u.pathname.match(/^\/([0-9]{1,20})\/?$/);
+    if (vi) return { kind: 'vimeo', url: 'https://vimeo.com/' + vi[1] };
+    return { kind: 'platforms' };
+  }
+  if (platform === 'threads') {
+    return { kind: 'blocked', url: url, platform: 'threads' };
+  }
 
   return { kind: 'blocked', url: url, platform: null };
 }
@@ -384,6 +488,20 @@ function routeToInput(route) {
     case 'facebook': return 'ojbs://fb/' + encodeURIComponent(route.target);
     case 'reddit': return 'ojbs://rd/' + encodeURIComponent(route.sub) + '?sort=' + route.sort;
     case 'oembed': return route.url;
+    case 'bskyhome': return 'ojbs://bsky';
+    case 'bskysearch': return 'ojbs://bsky/search/' + encodeURIComponent(route.q || '');
+    case 'bskyprofile': return 'ojbs://bsky/' + encodeURIComponent(route.handle || '');
+    case 'mastohome': return 'ojbs://masto';
+    case 'mastotag': return 'ojbs://masto/tag/' + encodeURIComponent(route.tag || '');
+    case 'mastoacct': return 'ojbs://masto/' + encodeURIComponent(route.acct || '');
+    case 'tumblrhome': return 'ojbs://tumblr';
+    case 'tumblrsearch': return 'ojbs://tumblr/tag/' + encodeURIComponent(route.tag || '');
+    case 'tumblrblog': return 'ojbs://tumblr/' + encodeURIComponent(route.blog || '');
+    case 'dmhome': return 'ojbs://dm';
+    case 'dmsearch': return 'ojbs://dm/search/' + encodeURIComponent(route.q || '');
+    case 'dmvideo': return 'ojbs://dm/v/' + encodeURIComponent(route.id || '');
+    case 'vimeo': return route.url || 'ojbs://home';
+    case 'platforms': return 'ojbs://platforms';
     case 'blocked': return route.url || 'ojbs://home';
     default: return 'ojbs://home';
   }
@@ -407,9 +525,17 @@ function navigate(input, options) {
   renderActive(true);
   renderTabs();
   pushHistory(input, route);
+  recordRecent(input, route);
   save();
 }
 
+var WATCH_KINDS = { ytvideo: 1, tiktok: 1, dmvideo: 1, vimeo: 1 };
+function recordRecent(input, route) {
+  if (!route || !WATCH_KINDS[route.kind] || input === 'ojbs://home') return;
+  state.recent = state.recent.filter(function (r) { return r.input !== input; });
+  state.recent.unshift({ input: input, title: titleFor(route, input), kind: route.kind, at: Date.now() });
+  if (state.recent.length > MAX_RECENT) state.recent.length = MAX_RECENT;
+}
 function pushHistory(input, route) {
   if (input === 'ojbs://home') return;
   var last = state.history[0];
@@ -436,6 +562,20 @@ function titleFor(route, fallback) {
     case 'facebook': return 'Facebook · ' + (route.target || '').replace('https://www.facebook.com/', '');
     case 'reddit': return 'r/' + route.sub;
     case 'oembed': return 'Post · ' + host(route.url || '');
+    case 'bskyhome': return 'Bluesky · Discover';
+    case 'bskysearch': return 'Bluesky: ' + route.q;
+    case 'bskyprofile': return '@' + route.handle + ' · Bluesky';
+    case 'mastohome': return 'Mastodon · Discover';
+    case 'mastotag': return '#' + route.tag + ' · Mastodon';
+    case 'mastoacct': return '@' + route.acct + ' · Mastodon';
+    case 'tumblrhome': return 'Tumblr · Discover';
+    case 'tumblrsearch': return '#' + route.tag + ' · Tumblr';
+    case 'tumblrblog': return route.blog + ' · Tumblr';
+    case 'dmhome': return 'Dailymotion · Discover';
+    case 'dmsearch': return 'Dailymotion: ' + route.q;
+    case 'dmvideo': return 'Dailymotion · ' + route.id;
+    case 'vimeo': return 'Vimeo · video';
+    case 'platforms': return 'Platforms · measured';
     case 'blocked': return host(route.url || '') || 'Open externally';
     default: return fallback || 'Untitled';
   }
@@ -489,6 +629,20 @@ var APP_OF = {
   facebook: 'facebook',
   instagram: 'instagram',
   search: 'neutral',
+  bskyhome: 'bluesky',
+  bskysearch: 'bluesky',
+  bskyprofile: 'bluesky',
+  mastohome: 'mastodon',
+  mastotag: 'mastodon',
+  mastoacct: 'mastodon',
+  tumblrhome: 'tumblr',
+  tumblrsearch: 'tumblr',
+  tumblrblog: 'tumblr',
+  dmhome: 'dailymotion',
+  dmsearch: 'dailymotion',
+  dmvideo: 'dailymotion',
+  vimeo: 'vimeo',
+  platforms: 'ojbs',
   home: 'ojbs'
 };
 
@@ -623,7 +777,14 @@ var RENDERERS = {};
 RENDERERS.home = function () {
   var hero = el('section', { class: 'hero' },
     el('h1', { text: 'Browse the public web of social media. No account.' }),
-    el('p', { class: 'lede', text: 'OJBS wraps the parts of each platform that are genuinely reachable without signing in. Where a platform refuses to be embedded, you get the public metadata plus a clean hand-off instead of a login wall.' })
+    el('p', { class: 'lede', text: 'OJBS wraps the parts of each platform that are genuinely reachable without signing in. Where a platform refuses to be embedded, you get the public metadata plus a clean hand-off instead of a login wall.' }),
+    el('div', { class: 'hero-actions' },
+      el('button', {
+        class: 'btn',
+        type: 'button',
+        text: 'See what works, measured',
+        onclick: function () { navigate('ojbs://platforms'); }
+      }))
   );
 
   var cards = Object.keys(PLATFORMS).map(function (key) {
@@ -640,7 +801,13 @@ RENDERERS.home = function () {
           reddit: 'ojbs://rd/popular?sort=hot',
           instagram: 'https://www.instagram.com/',
           x: 'https://x.com/',
-          pinterest: 'https://www.pinterest.com/'
+          pinterest: 'https://www.pinterest.com/',
+          bluesky: 'ojbs://bsky',
+          mastodon: 'ojbs://masto',
+          tumblr: 'ojbs://tumblr',
+          dailymotion: 'ojbs://dm',
+          vimeo: 'ojbs://platforms',
+          threads: 'ojbs://platforms'
         };
         navigate(probes[key] || p.home);
       }
@@ -663,8 +830,31 @@ RENDERERS.home = function () {
   var VALUE = '';
   input.addEventListener('input', function () { VALUE = input.value; });
 
+  var recentBlock = null;
+  if (state.recent.length) {
+    var recentList = el('div', { class: 'recent-list' });
+    state.recent.slice(0, 8).forEach(function (entry) {
+      recentList.appendChild(el('button', {
+        class: 'recent-item',
+        type: 'button',
+        onclick: function () { open(entry.input); }
+      },
+        el('span', { class: 'recent-title', text: entry.title }),
+        el('span', { class: 'recent-sub', text: entry.input + ' \u00b7 ' + timeAgo(new Date(entry.at).toISOString()) })));
+    });
+    recentBlock = el('section', { class: 'recent-block' },
+      el('h2', { text: 'Recently watched' }),
+      recentList,
+      el('button', {
+        class: 'chip',
+        type: 'button',
+        text: 'Clear',
+        onclick: function () { state.recent = []; save(); renderActive(true); }
+      }));
+  }
   return page([
     hero,
+    recentBlock,
     el('h2', { text: 'Platforms' }),
     quick,
     el('div', { class: 'notice partial' },
@@ -683,7 +873,13 @@ var CAPABILITY_LABEL = {
   facebook: 'Video + page plugin embed',
   x: 'Metadata only · embedding blocked',
   reddit: 'Public feed + metadata',
-  pinterest: 'Metadata only · embedding blocked'
+  pinterest: 'Metadata only · embedding blocked',
+  bluesky: 'Search, people, profiles, feeds',
+  mastodon: 'Tag timelines + accounts',
+  tumblr: 'Tag search + blog RSS',
+  dailymotion: 'Search + channels · HLS only',
+  vimeo: 'oEmbed metadata only',
+  threads: 'Unsupported · JS shell only'
 };
 
 /* --- youtube video -------------------------------------------------- */
@@ -1542,6 +1738,10 @@ RENDERERS.instagram = function (route) {
 var SEARCH_TABS = [
   { key: 'youtube', label: 'YouTube' },
   { key: 'tiktok', label: 'TikTok' },
+  { key: 'bluesky', label: 'Bluesky' },
+  { key: 'mastodon', label: 'Mastodon' },
+  { key: 'tumblr', label: 'Tumblr' },
+  { key: 'dailymotion', label: 'Dailymotion' },
   { key: 'reddit', label: 'Reddit' },
   { key: 'instagram', label: 'Instagram' }
 ];
@@ -1651,10 +1851,630 @@ RENDERERS.search = function (route) {
     }));
   }
 
+  if (active === 'bluesky') {
+    panel.appendChild(sectionHead('Bluesky', 'Live public search'));
+    var bHost = el('div');
+    panel.appendChild(bHost);
+    bHost.appendChild(loadingBlock('Searching Bluesky'));
+    apiGet('/api/bsky/search?q=' + enc).then(function (data) {
+      bHost.textContent = '';
+      var items = data.items || [];
+      if (!items.length) {
+        bHost.appendChild(emptyBlock('No posts', 'Bluesky returned no posts for that query.'));
+        return;
+      }
+      bHost.appendChild(socialFeed(items, 'Bluesky'));
+    }).catch(function (err) {
+      bHost.textContent = '';
+      bHost.appendChild(failBlock(err, 'Bluesky search failed'));
+    });
+  }
+  if (active === 'mastodon') {
+    panel.appendChild(sectionHead('Mastodon', 'Hashtags only'));
+    panel.appendChild(platformNote('Signed out, mastodon.social answers search with accounts and hashtags, never statuses. OJBS will not sign in for you, so this tab opens the hashtag timeline instead of pretending to have post search.'));
+    panel.appendChild(appSearchBar('Open a hashtag', function (value) {
+      navigate('ojbs://masto/tag/' + encodeURIComponent(value.replace(/^#/, '')));
+    }));
+    panel.appendChild(el('div', { class: 'vt-chips' },
+      ['photography', 'art', 'linux', 'scifi'].map(function (tag) {
+        return el('button', {
+          class: 'vt-chip', type: 'button', text: '#' + tag,
+          onclick: function () { navigate('ojbs://masto/tag/' + tag); }
+        });
+      })));
+  }
+  if (active === 'tumblr') {
+    panel.appendChild(sectionHead('Tumblr', 'Live tag search'));
+    var tHost = el('div');
+    panel.appendChild(tHost);
+    tHost.appendChild(loadingBlock('Searching Tumblr'));
+    apiGet('/api/tumblr/search?tag=' + enc).then(function (data) {
+      tHost.textContent = '';
+      var items = data.items || [];
+      if (!items.length) {
+        tHost.appendChild(emptyBlock('No posts', 'Tumblr returned nothing for that tag.'));
+        return;
+      }
+      tHost.appendChild(socialFeed(items, 'Tumblr'));
+    }).catch(function (err) {
+      tHost.textContent = '';
+      tHost.appendChild(failBlock(err, 'Tumblr search failed'));
+    });
+  }
+  if (active === 'dailymotion') {
+    panel.appendChild(sectionHead('Dailymotion', 'Live public search'));
+    var dHost = el('div');
+    panel.appendChild(dHost);
+    dHost.appendChild(loadingBlock('Searching Dailymotion'));
+    apiGet('/api/dm/search?q=' + enc).then(function (data) {
+      dHost.textContent = '';
+      var items = data.items || [];
+      if (!items.length) {
+        dHost.appendChild(emptyBlock('No results', 'Dailymotion returned no videos for that query.'));
+        return;
+      }
+      var grid = el('div', { class: 'vt-grid' });
+      items.forEach(function (i) { grid.appendChild(dmCard(i)); });
+      dHost.appendChild(grid);
+    }).catch(function (err) {
+      dHost.textContent = '';
+      dHost.appendChild(failBlock(err, 'Dailymotion search failed'));
+    });
+  }
   root.appendChild(el('p', { class: 'vt-note', text: 'Results are kept inside their own tab on purpose. Mixing platforms into one ranked list would imply a comparison OJBS cannot honestly make.' }));
   return root;
 };
 
+/* ==================================================================
+   OJBS 2.2 — Bluesky, Mastodon, Tumblr, Dailymotion, Vimeo
+   ------------------------------------------------------------------
+   Every renderer below draws only fields the server normalised from a
+   public, anonymous upstream read. Where a platform refuses something,
+   the view says so instead of rendering an empty shell.
+   ================================================================== */
+/* --- shared: social post card -------------------------------------- */
+function socialCard(item, site) {
+  var name = item.author || item.blogTitle || item.blog || '';
+  var avatar = item.avatar
+    ? el('img', { class: 'sc-avatar', src: item.avatar, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' })
+    : el('div', { class: 'sc-avatar sc-avatar-fallback', text: (name || '?').slice(0, 1).toUpperCase() });
+  var sub = item.handle || item.acct || item.blog || '';
+  if (item.createdAt) sub += (sub ? ' \u00b7 ' : '') + timeAgo(item.createdAt);
+  else if (item.date) sub += (sub ? ' \u00b7 ' : '') + item.date;
+  var head = el('div', { class: 'sc-head' }, avatar,
+    el('div', { class: 'sc-who' },
+      el('span', { class: 'sc-name', text: name }),
+      el('span', { class: 'sc-handle', text: sub })));
+  var body = el('div', { class: 'sc-body' });
+  if (item.title && item.title !== item.text) {
+    body.appendChild(el('h3', { class: 'sc-title', text: item.title }));
+  }
+  if (item.text) body.appendChild(el('p', { class: 'sc-text', text: item.text }));
+  if (item.image) {
+    var img = el('img', { class: 'sc-media', src: item.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
+    img.addEventListener('error', function () { img.remove(); });
+    body.appendChild(img);
+  }
+  var foot = el('div', { class: 'sc-foot' },
+    el('span', { text: '\u2665 ' + (item.likes || item.favourites || item.notes || 0) }),
+    el('span', { text: '\u21bb ' + (item.reposts || item.reblogs || 0) }),
+    el('span', { text: '\u21a9 ' + (item.replies || 0) }));
+  var node = el('article', { class: 'sc-card' }, head, body, foot);
+  if (item.tags && item.tags.length) {
+    var tagRow = el('div', { class: 'sc-tags' });
+    item.tags.forEach(function (tag) {
+      tagRow.appendChild(el('span', { class: 'sc-tag', text: '#' + tag }));
+    });
+    node.appendChild(tagRow);
+  }
+  if (item.url) {
+    node.appendChild(el('a', {
+      class: 'sc-open',
+      href: item.url,
+      target: '_blank',
+      rel: 'noopener noreferrer nofollow',
+      text: 'Open on ' + (site || 'the original site')
+    }));
+  }
+  return node;
+}
+function socialFeed(items, site) {
+  var list = el('div', { class: 'sc-feed' });
+  items.forEach(function (item) { list.appendChild(socialCard(item, site)); });
+  return list;
+}
+function platformNote(text) {
+  return el('p', { class: 'vt-note', text: text });
+}
+function fetchInto(host, path, build, what) {
+  host.textContent = '';
+  host.appendChild(loadingBlock('Loading\u2026'));
+  apiGet(path).then(function (data) {
+    host.textContent = '';
+    var node = build(data);
+    host.appendChild(node);
+  }).catch(function (err) {
+    host.textContent = '';
+    host.appendChild(failBlock(err, what || 'That request failed'));
+  });
+}
+
+/* --- Bluesky -------------------------------------------------------- */
+RENDERERS.bskyhome = function () {
+  var root = el('div', { class: 'vt-app vt-bluesky' });
+  root.setAttribute('data-title', 'Bluesky \u00b7 Discover');
+  root.appendChild(appSearchBar('Search Bluesky posts', function (value) {
+    navigate('ojbs://bsky/search/' + encodeURIComponent(value));
+  }, [{ label: 'art' }, { label: 'photography' }, { label: 'science' }, { label: 'music' }], false));
+  root.appendChild(sectionHead('Bluesky', 'Public AppView reads, no account'));
+  root.appendChild(platformNote('Bluesky publishes a public read API. Search, people search, profiles and author feeds all answer without a token, so everything below is live.'));
+  var host = el('div');
+  root.appendChild(host);
+  fetchInto(host, '/api/bsky/search?q=photography', function (data) {
+    var items = data.items || [];
+    if (!items.length) return emptyBlock('Nothing came back', 'Bluesky returned no posts for that topic.');
+    return socialFeed(items.slice(0, 24), 'Bluesky');
+  }, 'Bluesky is unavailable');
+  return root;
+};
+RENDERERS.bskysearch = function (route) {
+  var q = (route.q || '').trim();
+  var root = el('div', { class: 'vt-app vt-bluesky' });
+  root.setAttribute('data-title', 'Bluesky \u00b7 ' + q);
+  root.appendChild(appSearchBar('Search Bluesky posts', function (value) {
+    navigate('ojbs://bsky/search/' + encodeURIComponent(value));
+  }, null, false));
+  var enc = encodeURIComponent(q);
+  var peopleHost = el('div');
+  root.appendChild(peopleHost);
+  var postHost = el('div');
+  root.appendChild(postHost);
+  fetchInto(peopleHost, '/api/bsky/people?q=' + enc, function (data) {
+    var actors = data.actors || [];
+    if (!actors.length) return el('div');
+    var wrap = el('div');
+    wrap.appendChild(sectionHead('People', 'Handles matching that query'));
+    var row = el('div', { class: 'sc-people' });
+    actors.forEach(function (a) {
+      row.appendChild(el('button', {
+        class: 'sc-person',
+        type: 'button',
+        onclick: function () { navigate('ojbs://bsky/' + encodeURIComponent(a.handle)); }
+      },
+        a.avatar ? el('img', { class: 'sc-avatar', src: a.avatar, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' })
+                 : el('div', { class: 'sc-avatar sc-avatar-fallback', text: (a.name || '?').slice(0, 1).toUpperCase() }),
+        el('div', { class: 'sc-who' },
+          el('span', { class: 'sc-name', text: a.name }),
+          el('span', { class: 'sc-handle', text: '@' + a.handle }))));
+    });
+    wrap.appendChild(row);
+    return wrap;
+  }, 'People search failed');
+  fetchInto(postHost, '/api/bsky/search?q=' + enc, function (data) {
+    var items = data.items || [];
+    var wrap = el('div');
+    wrap.appendChild(sectionHead('Posts', items.length + ' public posts'));
+    if (!items.length) {
+      wrap.appendChild(emptyBlock('No posts', 'Bluesky returned no posts for that query.'));
+      return wrap;
+    }
+    wrap.appendChild(socialFeed(items, 'Bluesky'));
+    return wrap;
+  }, 'Bluesky search failed');
+  return root;
+};
+RENDERERS.bskyprofile = function (route) {
+  var handle = route.handle || '';
+  var root = el('div', { class: 'vt-app vt-bluesky' });
+  root.setAttribute('data-title', '@' + handle + ' \u00b7 Bluesky');
+  var headHost = el('div');
+  root.appendChild(headHost);
+  var feedHost = el('div');
+  root.appendChild(feedHost);
+  fetchInto(headHost, '/api/bsky/profile?actor=' + encodeURIComponent(handle), function (data) {
+    var banner = null;
+    if (typeof data.banner === 'string' && data.banner.indexOf('https://') === 0) {
+      banner = el('div', { class: 'sc-banner' });
+      banner.style.backgroundImage = 'url("' + data.banner.replace(/["\\)]/g, '') + '")';
+    }
+    return el('header', { class: 'sc-profile' },
+      banner,
+      el('div', { class: 'sc-profile-row' },
+        data.avatar ? el('img', { class: 'sc-avatar sc-avatar-lg', src: data.avatar, alt: '', referrerpolicy: 'no-referrer' })
+                    : el('div', { class: 'sc-avatar sc-avatar-lg sc-avatar-fallback', text: (data.name || '?').slice(0, 1).toUpperCase() }),
+        el('div', {},
+          el('h2', { text: data.name || handle }),
+          el('div', { class: 'sc-handle', text: '@' + (data.handle || handle) }),
+          el('div', { class: 'sc-counts' },
+            el('span', { text: (data.posts || 0) + ' posts' }),
+            el('span', { text: (data.followers || 0) + ' followers' }),
+            el('span', { text: (data.follows || 0) + ' following' })))),
+      data.description ? el('p', { class: 'sc-text', text: data.description }) : null,
+      el('a', {
+        class: 'sc-open',
+        href: data.url || ('https://bsky.app/profile/' + handle),
+        target: '_blank',
+        rel: 'noopener noreferrer nofollow',
+        text: 'Open on Bluesky'
+      }));
+  }, 'That Bluesky profile is unavailable');
+  fetchInto(feedHost, '/api/bsky/feed?actor=' + encodeURIComponent(handle), function (data) {
+    var items = data.items || [];
+    var wrap = el('div');
+    wrap.appendChild(sectionHead('Posts', items.length + ' recent'));
+    if (!items.length) {
+      wrap.appendChild(emptyBlock('No posts', 'This account has no public posts to show.'));
+      return wrap;
+    }
+    wrap.appendChild(socialFeed(items, 'Bluesky'));
+    return wrap;
+  }, 'That Bluesky feed is unavailable');
+  return root;
+};
+
+/* --- Mastodon ------------------------------------------------------- */
+RENDERERS.mastohome = function () {
+  var root = el('div', { class: 'vt-app vt-mastodon' });
+  root.setAttribute('data-title', 'Mastodon \u00b7 Discover');
+  root.appendChild(appSearchBar('Open a hashtag', function (value) {
+    navigate('ojbs://masto/tag/' + encodeURIComponent(value.replace(/^#/, '')));
+  }, [{ label: 'photography' }, { label: 'art' }, { label: 'linux' }, { label: 'scifi' }], false));
+  root.appendChild(sectionHead('Mastodon', 'mastodon.social public timelines'));
+  root.appendChild(platformNote('Mastodon instances publish their public timelines. Signed out, search returns accounts and hashtags only, so OJBS browses by hashtag and by account rather than pretending to offer full-text search.'));
+  var tagHost = el('div');
+  root.appendChild(tagHost);
+  fetchInto(tagHost, '/api/masto/trends', function (data) {
+    var tags = data.tags || [];
+    var wrap = el('div');
+    wrap.appendChild(sectionHead('Trending tags', 'What this instance is talking about'));
+    if (!tags.length) {
+      wrap.appendChild(emptyBlock('No trends', 'The instance returned no trending tags.'));
+      return wrap;
+    }
+    var row = el('div', { class: 'vt-chips' });
+    tags.forEach(function (t) {
+      row.appendChild(el('button', {
+        class: 'vt-chip',
+        type: 'button',
+        text: '#' + t.name,
+        onclick: function () { navigate('ojbs://masto/tag/' + encodeURIComponent(t.name)); }
+      }));
+    });
+    wrap.appendChild(row);
+    return wrap;
+  }, 'Trending tags are unavailable');
+  var feedHost = el('div');
+  root.appendChild(feedHost);
+  fetchInto(feedHost, '/api/masto/tag?tag=photography', function (data) {
+    var items = data.items || [];
+    var wrap = el('div');
+    wrap.appendChild(sectionHead('#photography', items.length + ' public posts'));
+    if (!items.length) {
+      wrap.appendChild(emptyBlock('No posts', 'That tag returned nothing right now.'));
+      return wrap;
+    }
+    wrap.appendChild(socialFeed(items, 'Mastodon'));
+    return wrap;
+  }, 'That timeline is unavailable');
+  return root;
+};
+RENDERERS.mastotag = function (route) {
+  var tag = route.tag || '';
+  var root = el('div', { class: 'vt-app vt-mastodon' });
+  root.setAttribute('data-title', '#' + tag + ' \u00b7 Mastodon');
+  root.appendChild(appSearchBar('Open a hashtag', function (value) {
+    navigate('ojbs://masto/tag/' + encodeURIComponent(value.replace(/^#/, '')));
+  }, null, false));
+  var host = el('div');
+  root.appendChild(host);
+  fetchInto(host, '/api/masto/tag?tag=' + encodeURIComponent(tag), function (data) {
+    var items = data.items || [];
+    var wrap = el('div');
+    wrap.appendChild(sectionHead('#' + tag, items.length + ' public posts'));
+    if (!items.length) {
+      wrap.appendChild(emptyBlock('No posts', 'Nobody on this instance has posted that tag recently.'));
+      return wrap;
+    }
+    wrap.appendChild(socialFeed(items, 'Mastodon'));
+    return wrap;
+  }, 'That hashtag is unavailable');
+  return root;
+};
+RENDERERS.mastoacct = function (route) {
+  var acct = route.acct || '';
+  var root = el('div', { class: 'vt-app vt-mastodon' });
+  root.setAttribute('data-title', '@' + acct + ' \u00b7 Mastodon');
+  var headHost = el('div');
+  root.appendChild(headHost);
+  var feedHost = el('div');
+  root.appendChild(feedHost);
+  fetchInto(headHost, '/api/masto/account?acct=' + encodeURIComponent(acct), function (data) {
+    return el('header', { class: 'sc-profile' },
+      el('div', { class: 'sc-profile-row' },
+        data.avatar ? el('img', { class: 'sc-avatar sc-avatar-lg', src: data.avatar, alt: '', referrerpolicy: 'no-referrer' })
+                    : el('div', { class: 'sc-avatar sc-avatar-lg sc-avatar-fallback', text: (data.name || '?').slice(0, 1).toUpperCase() }),
+        el('div', {},
+          el('h2', { text: data.name || acct }),
+          el('div', { class: 'sc-handle', text: '@' + (data.acct || acct) + (data.bot ? ' \u00b7 bot' : '') }),
+          el('div', { class: 'sc-counts' },
+            el('span', { text: (data.statuses || 0) + ' posts' }),
+            el('span', { text: (data.followers || 0) + ' followers' }),
+            el('span', { text: (data.following || 0) + ' following' })))),
+      data.note ? el('p', { class: 'sc-text', text: data.note }) : null,
+      data.url ? el('a', {
+        class: 'sc-open', href: data.url, target: '_blank',
+        rel: 'noopener noreferrer nofollow', text: 'Open on Mastodon'
+      }) : null);
+  }, 'That Mastodon account is unavailable');
+  fetchInto(feedHost, '/api/masto/account?acct=' + encodeURIComponent(acct), function (data) {
+    var items = data.items || [];
+    var wrap = el('div');
+    wrap.appendChild(sectionHead('Posts', items.length + ' recent'));
+    if (!items.length) {
+      wrap.appendChild(emptyBlock('No posts', 'This account has no public posts to show.'));
+      return wrap;
+    }
+    wrap.appendChild(socialFeed(items, 'Mastodon'));
+    return wrap;
+  }, 'That Mastodon timeline is unavailable');
+  return root;
+};
+
+/* --- Tumblr --------------------------------------------------------- */
+RENDERERS.tumblrhome = function () {
+  var root = el('div', { class: 'vt-app vt-tumblr' });
+  root.setAttribute('data-title', 'Tumblr \u00b7 Discover');
+  root.appendChild(appSearchBar('Search Tumblr tags', function (value) {
+    navigate('ojbs://tumblr/tag/' + encodeURIComponent(value.replace(/^#/, '')));
+  }, [{ label: 'art' }, { label: 'photography' }, { label: 'minecraft' }, { label: 'vintage' }], false));
+  root.appendChild(sectionHead('Tumblr', 'Public search and blog feeds'));
+  root.appendChild(platformNote('Tumblr renders its search results into the public page, so tag search works without a key. Blogs also publish RSS, which is what a blog page reads.'));
+  var host = el('div');
+  root.appendChild(host);
+  fetchInto(host, '/api/tumblr/search?tag=photography', function (data) {
+    var items = data.items || [];
+    var wrap = el('div');
+    wrap.appendChild(sectionHead('#photography', items.length + ' public posts'));
+    if (!items.length) {
+      wrap.appendChild(emptyBlock('No posts', 'Tumblr returned nothing for that tag.'));
+      return wrap;
+    }
+    wrap.appendChild(socialFeed(items, 'Tumblr'));
+    return wrap;
+  }, 'Tumblr is unavailable');
+  return root;
+};
+RENDERERS.tumblrsearch = function (route) {
+  var tag = route.tag || '';
+  var root = el('div', { class: 'vt-app vt-tumblr' });
+  root.setAttribute('data-title', '#' + tag + ' \u00b7 Tumblr');
+  root.appendChild(appSearchBar('Search Tumblr tags', function (value) {
+    navigate('ojbs://tumblr/tag/' + encodeURIComponent(value.replace(/^#/, '')));
+  }, null, false));
+  var host = el('div');
+  root.appendChild(host);
+  fetchInto(host, '/api/tumblr/search?tag=' + encodeURIComponent(tag), function (data) {
+    var items = data.items || [];
+    var wrap = el('div');
+    wrap.appendChild(sectionHead('#' + tag, items.length + ' public posts'));
+    if (!items.length) {
+      wrap.appendChild(emptyBlock('No posts', 'Tumblr returned nothing for that tag.'));
+      return wrap;
+    }
+    wrap.appendChild(socialFeed(items, 'Tumblr'));
+    return wrap;
+  }, 'That Tumblr search failed');
+  return root;
+};
+RENDERERS.tumblrblog = function (route) {
+  var blog = route.blog || '';
+  var root = el('div', { class: 'vt-app vt-tumblr' });
+  root.setAttribute('data-title', blog + ' \u00b7 Tumblr');
+  var host = el('div');
+  root.appendChild(host);
+  fetchInto(host, '/api/tumblr/blog?name=' + encodeURIComponent(blog), function (data) {
+    var items = data.items || [];
+    var wrap = el('div');
+    wrap.appendChild(el('header', { class: 'sc-profile' },
+      el('h2', { text: blog }),
+      el('div', { class: 'sc-handle', text: items.length + ' posts in the public RSS feed' }),
+      el('a', {
+        class: 'sc-open', href: data.url || ('https://' + blog + '.tumblr.com'),
+        target: '_blank', rel: 'noopener noreferrer nofollow', text: 'Open on Tumblr'
+      })));
+    if (!items.length) {
+      wrap.appendChild(emptyBlock('Empty feed', 'This blog published no items in its RSS feed.'));
+      return wrap;
+    }
+    wrap.appendChild(socialFeed(items, 'Tumblr'));
+    return wrap;
+  }, 'That Tumblr blog is unavailable');
+  return root;
+};
+
+/* --- Dailymotion ---------------------------------------------------- */
+function dmCard(item) {
+  var bits = [];
+  if (item.author) bits.push(item.author);
+  if (item.duration) {
+    var m = Math.floor(item.duration / 60);
+    var s = item.duration % 60;
+    bits.push(m + ':' + (s < 10 ? '0' + s : s));
+  }
+  var frame = el('div', { class: 'vt-thumbwrap' },
+    item.thumbnail
+      ? el('img', { class: 'vt-thumb', src: item.thumbnail, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' })
+      : placeholderThumb());
+  return el('a', {
+    class: 'vt-card',
+    href: 'ojbs://dm/v/' + item.id,
+    onclick: function (ev) { ev.preventDefault(); navigate('ojbs://dm/v/' + item.id); }
+  },
+    frame,
+    el('div', { class: 'vt-body' },
+      el('div', { class: 'vt-title', text: item.title }),
+      el('div', { class: 'vt-meta' }, el('span', { class: 'vt-sub', text: bits.join(' \u00b7 ') }))));
+}
+RENDERERS.dmhome = function () {
+  var root = el('div', { class: 'vt-app vt-dailymotion' });
+  root.setAttribute('data-title', 'Dailymotion \u00b7 Discover');
+  root.appendChild(appSearchBar('Search Dailymotion', function (value) {
+    navigate('ojbs://dm/search/' + encodeURIComponent(value));
+  }, [{ label: 'music' }, { label: 'news' }, { label: 'sport' }, { label: 'gaming' }], false));
+  root.appendChild(sectionHead('Dailymotion', 'Public video API, no key'));
+  root.appendChild(platformNote('Dailymotion serves search and channel listings over its public REST API. Playback is HLS only and its embed endpoint refused this client, so a video opens with full metadata and a hand-off to the player.'));
+  var host = el('div');
+  root.appendChild(host);
+  fetchInto(host, '/api/dm/channel?c=music', function (data) {
+    var items = data.items || [];
+    var wrap = el('div');
+    wrap.appendChild(sectionHead('Music', items.length + ' public videos'));
+    if (!items.length) {
+      wrap.appendChild(emptyBlock('No videos', 'That channel returned nothing.'));
+      return wrap;
+    }
+    var grid = el('div', { class: 'vt-grid' });
+    items.forEach(function (i) { grid.appendChild(dmCard(i)); });
+    wrap.appendChild(grid);
+    return wrap;
+  }, 'Dailymotion is unavailable');
+  return root;
+};
+RENDERERS.dmsearch = function (route) {
+  var q = (route.q || '').trim();
+  var root = el('div', { class: 'vt-app vt-dailymotion' });
+  root.setAttribute('data-title', 'Dailymotion \u00b7 ' + q);
+  root.appendChild(appSearchBar('Search Dailymotion', function (value) {
+    navigate('ojbs://dm/search/' + encodeURIComponent(value));
+  }, null, false));
+  var host = el('div');
+  root.appendChild(host);
+  fetchInto(host, '/api/dm/search?q=' + encodeURIComponent(q), function (data) {
+    var items = data.items || [];
+    var wrap = el('div');
+    wrap.appendChild(sectionHead('Results', items.length + ' videos'));
+    if (!items.length) {
+      wrap.appendChild(emptyBlock('No results', 'Dailymotion returned no videos for that query.'));
+      return wrap;
+    }
+    var grid = el('div', { class: 'vt-grid' });
+    items.forEach(function (i) { grid.appendChild(dmCard(i)); });
+    wrap.appendChild(grid);
+    return wrap;
+  }, 'Dailymotion search failed');
+  return root;
+};
+RENDERERS.dmvideo = function (route) {
+  var id = route.id || '';
+  var root = el('div', { class: 'vt-app vt-dailymotion' });
+  root.setAttribute('data-title', 'Dailymotion \u00b7 ' + id);
+  var host = el('div');
+  root.appendChild(host);
+  fetchInto(host, '/api/dm/video?id=' + encodeURIComponent(id), function (data) {
+    var mins = data.duration ? Math.floor(data.duration / 60) + 'm ' + (data.duration % 60) + 's' : '';
+    return el('div', { class: 'vt-watch' },
+      el('div', { class: 'vt-player' },
+        data.thumbnail
+          ? el('img', { class: 'vt-thumb', src: data.thumbnail, alt: '', referrerpolicy: 'no-referrer' })
+          : placeholderThumb()),
+      el('h2', { text: data.title || id }),
+      el('div', { class: 'vt-meta' },
+        el('span', { class: 'vt-channel', text: data.author || '' }),
+        el('span', { class: 'vt-sub', text: [mins, (data.views || 0) + ' views'].filter(Boolean).join(' \u00b7 ') })),
+      data.description ? el('p', { class: 'sc-text', text: data.description }) : null,
+      el('div', { class: 'notice partial' },
+        el('h3', { text: 'Playback hands off' }),
+        el('p', { text: 'Dailymotion serves this video as an HLS playlist and refused the embed endpoint for this client. OJBS shows the measured metadata rather than a frame that will not load.' })),
+      el('a', {
+        class: 'sc-open',
+        href: data.url || ('https://www.dailymotion.com/video/' + id),
+        target: '_blank',
+        rel: 'noopener noreferrer nofollow',
+        text: 'Open on Dailymotion'
+      }));
+  }, 'That Dailymotion video is unavailable');
+  return root;
+};
+
+/* --- Vimeo ---------------------------------------------------------- */
+RENDERERS.vimeo = function (route) {
+  var url = route.url || '';
+  var root = el('div', { class: 'vt-app vt-vimeo' });
+  root.setAttribute('data-title', 'Vimeo \u00b7 video');
+  var host = el('div');
+  root.appendChild(host);
+  fetchInto(host, '/api/vimeo?url=' + encodeURIComponent(url), function (data) {
+    var mins = data.duration ? Math.floor(data.duration / 60) + 'm ' + (data.duration % 60) + 's' : '';
+    return el('div', { class: 'vt-watch' },
+      el('div', { class: 'vt-player' },
+        data.thumbnail
+          ? el('img', { class: 'vt-thumb', src: data.thumbnail, alt: '', referrerpolicy: 'no-referrer' })
+          : placeholderThumb()),
+      el('h2', { text: data.title || 'Vimeo video' }),
+      el('div', { class: 'vt-meta' },
+        el('span', { class: 'vt-channel', text: data.author || '' }),
+        el('span', { class: 'vt-sub', text: mins })),
+      el('div', { class: 'notice partial' },
+        el('h3', { text: 'Metadata only' }),
+        el('p', { text: 'Vimeo refuses anonymous search and its player pages send framing headers, so OJBS can read oEmbed metadata for a video but cannot play it in the tab.' })),
+      el('a', {
+        class: 'sc-open',
+        href: url,
+        target: '_blank',
+        rel: 'noopener noreferrer nofollow',
+        text: 'Open on Vimeo'
+      }));
+  }, 'That Vimeo video is unavailable');
+  return root;
+};
+
+/* --- platform discovery --------------------------------------------- */
+RENDERERS.platforms = function () {
+  var root = el('div', { class: 'vt-app vt-platforms' });
+  root.setAttribute('data-title', 'Platforms \u00b7 measured');
+  root.appendChild(sectionHead('Every platform, measured', 'What actually answers without an account'));
+  root.appendChild(platformNote('Each row is the result of a live anonymous request from this server. "None" means the platform refused, not that OJBS did not try.'));
+  var host = el('div');
+  root.appendChild(host);
+  fetchInto(host, '/api/capabilities', function (data) {
+    var rows = data.platforms || [];
+    var table = el('div', { class: 'pf-table' });
+    var head = el('div', { class: 'pf-row pf-head' },
+      el('span', { text: 'Platform' }),
+      el('span', { text: 'Search' }),
+      el('span', { text: 'Feed' }),
+      el('span', { text: 'Profile' }),
+      el('span', { text: 'Playback' }));
+    table.appendChild(head);
+    rows.forEach(function (row) {
+      var canOpen = ['youtube', 'tiktok', 'bluesky', 'mastodon', 'tumblr', 'dailymotion'].indexOf(row.id) >= 0;
+      var cell = el('div', {
+        class: 'pf-row' + (canOpen ? ' is-live' : ''),
+        onclick: canOpen ? function () { navigate(PLATFORM_HOME[row.id]); } : null
+      },
+        el('span', { class: 'pf-name', text: row.name }),
+        el('span', { class: 'pf-val pf-' + row.search, text: row.search }),
+        el('span', { class: 'pf-val pf-' + row.feed, text: row.feed }),
+        el('span', { class: 'pf-val pf-' + row.profile, text: row.profile }),
+        el('span', { class: 'pf-val', text: row.playback }));
+      table.appendChild(cell);
+      table.appendChild(el('p', { class: 'pf-note', text: row.note }));
+    });
+    var wrap = el('div');
+    wrap.appendChild(table);
+    return wrap;
+  }, 'Capabilities are unavailable');
+  return root;
+};
+var PLATFORM_HOME = {
+  youtube: 'ojbs://yt',
+  tiktok: 'ojbs://ttu/',
+  bluesky: 'ojbs://bsky',
+  mastodon: 'ojbs://masto',
+  tumblr: 'ojbs://tumblr',
+  dailymotion: 'ojbs://dm',
+  reddit: 'ojbs://rd/popular?sort=hot'
+};
 /* ------------------------------------------------------------- chrome UI */
 
 function open(input) {
@@ -1820,7 +2640,12 @@ function boot() {
     { label: 'YouTube', input: 'ojbs://yt', app: 'youtube' },
     { label: 'Shorts', input: 'ojbs://shorts', app: 'youtube' },
     { label: 'TikTok', input: 'ojbs://ttu/', app: 'tiktok' },
-    { label: 'Reddit', input: 'ojbs://rd/popular', app: 'reddit' }
+    { label: 'Bluesky', input: 'ojbs://bsky', app: 'bluesky' },
+    { label: 'Mastodon', input: 'ojbs://masto', app: 'mastodon' },
+    { label: 'Tumblr', input: 'ojbs://tumblr', app: 'tumblr' },
+    { label: 'Dailymotion', input: 'ojbs://dm', app: 'dailymotion' },
+    { label: 'Reddit', input: 'ojbs://rd/popular', app: 'reddit' },
+    { label: 'Platforms', input: 'ojbs://platforms', app: 'ojbs' }
   ].forEach(function (item) {
     appsEl.appendChild(el('button', {
       class: 'app-chip',
@@ -1838,7 +2663,12 @@ function boot() {
     { label: 'YouTube', input: 'ojbs://ytc/UC_x5XG1OV2P6uZZ5FSM9Ttw' },
     { label: 'Reddit', input: 'ojbs://rd/popular?sort=hot' },
     { label: 'TikTok', input: 'ojbs://tt/6718335390845095173' },
-    { label: 'Facebook', input: 'ojbs://fb/' + encodeURIComponent('https://www.facebook.com/nasa') }
+    { label: 'Facebook', input: 'ojbs://fb/' + encodeURIComponent('https://www.facebook.com/nasa') },
+    { label: 'Bluesky', input: 'ojbs://bsky' },
+    { label: 'Mastodon', input: 'ojbs://masto' },
+    { label: 'Tumblr', input: 'ojbs://tumblr' },
+    { label: 'Dailymotion', input: 'ojbs://dm' },
+    { label: 'Platforms', input: 'ojbs://platforms' }
   ].forEach(function (s) {
     shortcuts.appendChild(el('button', { class: 'chip', text: s.label, onclick: function () { open(s.input); } }));
   });

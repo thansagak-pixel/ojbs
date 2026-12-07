@@ -163,6 +163,116 @@ one, so Instagram is a documented hand-off.
 
 ---
 
+## Bluesky — public AppView
+
+Probed 2026-12-07, no token, no cookie, Chrome desktop UA.
+
+| Request | Result | Body |
+|---|---|---|
+| `GET api.bsky.app/xrpc/app.bsky.feed.searchPosts?q=photography&limit=30` | 200 | `{posts:[…]}`, 30 rows |
+| `GET api.bsky.app/xrpc/app.bsky.actor.searchActors?q=nasa&limit=12` | 200 | `{actors:[…],cursor}`, 12 rows |
+| `GET api.bsky.app/xrpc/app.bsky.actor.getProfile?actor=bsky.app` | 200 | profile object |
+| `GET api.bsky.app/xrpc/app.bsky.feed.getAuthorFeed?actor=bsky.app&limit=30` | 200 | `{feed:[{post,reason}]}`, 30 rows |
+| `GET public.api.bsky.app/xrpc/app.bsky.feed.searchPosts` | **403** | HTML error page |
+
+Post keys observed: `uri, cid, author, record, embed, likeCount, repostCount, replyCount,
+quoteCount, indexedAt, labels, threadgate`. `record` carries `text` and `createdAt`.
+
+Embed shapes: `app.bsky.embed.images#view` (`images[].thumb`, `.fullsize`),
+`app.bsky.embed.video#view` (`playlist` = public `https://video.bsky.app/watch/…/playlist.m3u8`,
+plus `thumbnail`, `aspectRatio`), `app.bsky.embed.external#view` (`external.thumb`).
+
+`com.atproto.server.describeServer` answers 501 on this host. The AppView reads above are the
+whole surface OJBS uses.
+
+## Mastodon — mastodon.social public API
+
+Probed 2026-12-07, no token, no cookie.
+
+| Request | Result | Notes |
+|---|---|---|
+| `GET /api/v1/accounts/lookup?acct=Gargron` | 200 | id, username, acct, display_name, locked, bot, discoverable |
+| `GET /api/v1/accounts/{id}/statuses?limit=20` | 200 | 20 status objects |
+| `GET /api/v1/timelines/tag/photography?limit=24` | 200 | 24 statuses, 5/5 sampled rows carried media |
+| `GET /api/v1/trends/tags?limit=12` | 200 | 12 tags with `history[].uses` |
+| `GET /api/v2/search?q=photography` | 200 | `{accounts:[3], statuses:[0], hashtags:[3]}` |
+| `GET /api/v2/search?q=photography&type=statuses` | 200 | all arrays empty |
+| `GET /api/v1/search` | **404** | endpoint removed |
+
+Status keys: `id, created_at, sensitive, url, content, reblog, account, media_attachments, card,
+replies_count, reblogs_count, favourites_count`. `media_attachments[].preview_url` and `.url`
+point at `files.mastodon.social` and are publicly fetchable.
+
+**Conclusion:** signed-out search returns accounts and hashtags, never statuses. OJBS therefore
+offers tag timelines and account pages, not full-text status search.
+
+## Tumblr — RSS plus embedded search state
+
+Probed 2026-12-07.
+
+| Request | Result | Notes |
+|---|---|---|
+| `GET <blog>.tumblr.com/rss` | 200 `text/xml` | ~20 `<item>`; `title`, HTML `description`, `category` tags, `pubDate`. No `media:content` — media lives inside the `description` HTML |
+| `GET nasa.tumblr.com/rss` | 200 | 20 items |
+| `GET fyeahtumblr.tumblr.com/rss` | 200 | 0 items — inactive blog, not an error |
+| `GET www.tumblr.com/search/photography` | 200, 435 KB | React Query dehydrated state embedded |
+| `GET api.tumblr.com/v2/tagged` | **401** | API key required |
+
+The search page contains `state.data.pages[].items[]`. One probe on `/search/minecraft` returned
+**22 items** with keys: `id, idString, blogName, blog{avatar,blogViewUrl,title,theme,url},
+postUrl, shortUrl, summary, tags, tagsV2, date, timestamp, noteCount, likeCount, reblogCount,
+replyCount, type, originalType, content, layout, isNsfw, communityLabels`. `content` is NPF
+blocks: `{type:"image", media:[{url,width,height,type}]}` and `{type:"text", text}`.
+
+**Conclusion:** tag search and blog RSS both work anonymously. OJBS reads both and does not use
+the API-key surface.
+
+## Dailymotion — keyless public REST API
+
+Probed 2026-12-07.
+
+| Request | Result | Notes |
+|---|---|---|
+| `GET api.dailymotion.com/videos?search=minecraft&fields=…&limit=30` | 200 | `{page,limit,total:1000,has_more,list:[…]}`, 30 rows |
+| `GET api.dailymotion.com/videos?channel=music&limit=30` | 200 | 30 rows, `has_more:true` |
+| `GET api.dailymotion.com/video/x2t6jme?fields=…` | 200 | single video object |
+| `GET api.dailymotion.com/playlists?…` | **403** | needs auth |
+| `GET www.dailymotion.com/player/metadata/video/x2t6jme` | 200 | `qualities.auto[0].type = application/x-mpegURL` |
+| `GET www.dailymotion.com/embed/video/x2t6jme` | **403** | refused this client |
+
+Row shape: `{id,title,thumbnail_480_url,duration,owner.screenname,views_total,url}`.
+
+**Conclusion:** search, channel browsing and metadata work. Playback is HLS only and the embed
+endpoint refused, so OJBS shows metadata and hands off. Playlists are not implemented.
+
+## Vimeo — oEmbed only
+
+Probed 2026-12-07.
+
+| Request | Result | Notes |
+|---|---|---|
+| `GET vimeo.com/api/oembed.json?url=<video>` | 200 | title, author_name, author_url, thumbnail_url, duration, width, height |
+| `GET api.vimeo.com/videos?query=…` | **401** | token required |
+| `GET vimeo.com/search?q=…` | **403** | refused |
+| `GET vimeo.com/<id>` | 200 | `og:title`, `og:description`, `og:image`; no `og:video_url`, no duration meta |
+| `GET vimeo.com/channels/staffpicks` | 200 | JS shell: 0 clip ids, 0 `og:image`, 0 JSON-LD |
+
+**Conclusion:** one video's metadata is all that is reachable. No search, no listing, no profile.
+
+## Threads — measured, unsupported
+
+Probed 2026-12-07.
+
+| Request | Result | Notes |
+|---|---|---|
+| `GET www.threads.net/@nasa` | 200, 281 777 B | `<title>Threads</title>`, **0** `og:` tags |
+| `GET www.threads.net/@nasa/post/<id>` | 200, 281 758 B | identical shell |
+| `GET www.threads.net/api/oembed?url=…` | **404** | no oEmbed endpoint |
+
+The page carries 29 `type="application/json"` blobs, and none of them contains `post_id`,
+`caption`, `like_count` or `barcelona_post`. There is no anonymous surface to build on, so
+Threads is documented as unsupported and appears in the capability matrix as such.
+
 ## What OJBS deliberately does not do
 
 - It does not strip, rewrite, or forge `X-Frame-Options` or `frame-ancestors`.

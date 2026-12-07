@@ -37,6 +37,22 @@ tests = [
  ("yt suggest empty", "/api/yt/suggest?q="),
  ("tiktok user", "/api/tiktok/user?user=natgeo"),
  ("tiktok user bad", "/api/tiktok/user?user=" + urllib.parse.quote("bad/../handle")),
+ ("bsky search", "/api/bsky/search?q=minecraft"),
+ ("bsky people", "/api/bsky/people?q=nasa"),
+ ("bsky profile", "/api/bsky/profile?actor=bsky.app"),
+ ("bsky profile bad", "/api/bsky/profile?actor="),
+ ("bsky feed", "/api/bsky/feed?actor=bsky.app"),
+ ("masto trends", "/api/masto/trends"),
+ ("masto tag", "/api/masto/tag?tag=photography"),
+ ("masto account", "/api/masto/account?acct=Gargron"),
+ ("tumblr search", "/api/tumblr/search?tag=photography"),
+ ("tumblr blog", "/api/tumblr/blog?name=nasa"),
+ ("dm search", "/api/dm/search?q=minecraft"),
+ ("dm channel", "/api/dm/channel?c=music"),
+ ("dm video", "/api/dm/video?id=x2t6jme"),
+ ("dm video bad", "/api/dm/video?id=../../etc"),
+ ("vimeo", "/api/vimeo?url=" + urllib.parse.quote("https://vimeo.com/76979871")),
+ ("vimeo badhost", "/api/vimeo?url=" + urllib.parse.quote("https://evil.example.com/x")),
  ("traversal", "/../../server.py"),
 ]
 
@@ -50,6 +66,17 @@ CONTENT = [
  ("yt playlist", "/api/yt/playlist?id=PLBCF2DAC6FFB574DE", "items", 3),
  ("yt discover", "/api/yt/discover", "items", 20),
  ("tiktok user", "/api/tiktok/user?user=natgeo", "videos", 5),
+ ("bsky search", "/api/bsky/search?q=photography", "items", 10),
+ ("bsky people", "/api/bsky/people?q=nasa", "actors", 3),
+ ("bsky feed", "/api/bsky/feed?actor=bsky.app", "items", 10),
+ ("masto trends", "/api/masto/trends", "tags", 3),
+ ("masto tag", "/api/masto/tag?tag=photography", "items", 5),
+ ("masto account", "/api/masto/account?acct=Gargron", "items", 5),
+ ("tumblr search", "/api/tumblr/search?tag=photography", "items", 5),
+ ("tumblr blog", "/api/tumblr/blog?name=nasa", "items", 5),
+ ("dm search", "/api/dm/search?q=minecraft", "items", 10),
+ ("dm channel", "/api/dm/channel?c=music", "items", 10),
+ ("caps platforms", "/api/capabilities", "platforms", 12),
 ]
 # Shape assertions: the fields every payload has to carry, whatever the counts
 # happen to be on the day. Counts alone would pass a payload that dropped its
@@ -63,10 +90,32 @@ SHAPE = [
    "following", "avatar", "verified", "private", "author", "authorUrl"]),
  ("oembed yt", "/api/oembed?url=" + urllib.parse.quote("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
   ["ok", "title", "author", "thumbnail"]),
+ ("bsky search", "/api/bsky/search?q=photography", ["ok", "query", "items"]),
+ ("bsky profile", "/api/bsky/profile?actor=bsky.app",
+  ["ok", "handle", "name", "followers", "posts", "url"]),
+ ("masto account", "/api/masto/account?acct=Gargron",
+  ["ok", "acct", "name", "followers", "statuses", "items"]),
+ ("tumblr search", "/api/tumblr/search?tag=photography", ["ok", "tag", "items"]),
+ ("tumblr blog", "/api/tumblr/blog?name=nasa", ["ok", "blog", "items"]),
+ ("dm search", "/api/dm/search?q=minecraft", ["ok", "query", "items"]),
+ ("dm video", "/api/dm/video?id=x2t6jme", ["ok", "id", "title", "url", "thumbnail"]),
+ ("vimeo", "/api/vimeo?url=" + urllib.parse.quote("https://vimeo.com/76979871"),
+  ["ok", "title", "author", "url"]),
+ ("caps platforms", "/api/capabilities", ["ok", "platforms", "embeddable"]),
 ]
 
 # Every video row in a TikTok profile has to carry an id and a caption field.
-ROW_KEYS = [("tiktok user", "/api/tiktok/user?user=natgeo", "videos", ["id", "caption"])]
+ROW_KEYS = [
+ ("tiktok user", "/api/tiktok/user?user=natgeo", "videos", ["id", "caption"]),
+ ("bsky search", "/api/bsky/search?q=photography", "items",
+  ["id", "text", "author", "handle", "url"]),
+ ("masto tag", "/api/masto/tag?tag=photography", "items",
+  ["id", "text", "acct", "url"]),
+ ("tumblr search", "/api/tumblr/search?tag=photography", "items",
+  ["id", "url", "blog", "text"]),
+ ("dm search", "/api/dm/search?q=minecraft", "items",
+  ["id", "title", "url", "thumbnail"]),
+]
 
 out = []
 for name, path in tests:
