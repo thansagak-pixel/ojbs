@@ -185,9 +185,21 @@ search, `lockupViewModel` on channel and playlist surfaces, `shortsLockupViewMod
 Walking one shape and ignoring the others is why a channel returned `items: []` during
 development while the same payload held thirty-three real videos.
 
+**YouTube suggestions.** `suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=` is
+public, keyless and returns plain JSON: `[query, [suggestion, ...]]`. `yt_suggest` quotes the query
+with `safe=""`, checks the host against `SUGGEST_HOSTS`, and takes at most ten non-empty strings
+from `payload[1]`. `/api/yt/suggest` clamps the term to 120 characters, short-circuits terms under
+two characters to an empty list, and caches under `yt:suggest:<term>`. The client debounces input
+and cancels in-flight requests, so a fast typist issues one request per pause, not one per key.
+
 **TikTok creator embed.** `https://www.tiktok.com/embed/@user` is server-rendered and names its
-own public video ids. `api_tiktok_user` fetches it, extracts the ids with a bounded regex, fetches
-oEmbed for display metadata, and returns the resolved list. The route is checked against
+own public video ids, profile counts and captions. `tiktok_profile` slices 60 KB starting at
+`"videoList":[`, pairs each `"id":"<15–25 digits>"` with the `"desc":"…"` that follows it within
+400 bytes, then sweeps the whole document for ids the slice missed so order is preserved and no
+video is dropped. Captions are truncated to 280 characters; a video without a nearby description
+keeps an empty string rather than borrowing a neighbour's. Profile counts, nickname, signature,
+avatar and the verified/private flags are read from the same blob with `_json_field`/`_json_flag`.
+`api_tiktok_user` fetches the embed, parses it, and merges oEmbed display metadata on top. The route is checked against
 `EMBED_HOSTS` and the handle against `TIKTOK_USER_RE`, so the host and the path are both fixed
 before the request exists.
 

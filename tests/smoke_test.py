@@ -32,6 +32,9 @@ tests = [
  ("yt playlist", "/api/yt/playlist?id=PLBCF2DAC6FFB574DE"),
  ("yt playlist bad", "/api/yt/playlist?id=../../etc"),
  ("yt discover", "/api/yt/discover"),
+ ("yt suggest", "/api/yt/suggest?q=" + urllib.parse.quote("minecraft")),
+ ("yt suggest short", "/api/yt/suggest?q=m"),
+ ("yt suggest empty", "/api/yt/suggest?q="),
  ("tiktok user", "/api/tiktok/user?user=natgeo"),
  ("tiktok user bad", "/api/tiktok/user?user=" + urllib.parse.quote("bad/../handle")),
  ("traversal", "/../../server.py"),
@@ -48,6 +51,23 @@ CONTENT = [
  ("yt discover", "/api/yt/discover", "items", 20),
  ("tiktok user", "/api/tiktok/user?user=natgeo", "videos", 5),
 ]
+# Shape assertions: the fields every payload has to carry, whatever the counts
+# happen to be on the day. Counts alone would pass a payload that dropped its
+# profile block or its captions, so the keys are checked too.
+SHAPE = [
+ ("yt suggest", "/api/yt/suggest?q=" + urllib.parse.quote("minecraft"),
+  ["ok", "query", "items"]),
+ ("yt suggest short", "/api/yt/suggest?q=m", ["ok", "query", "items"]),
+ ("tiktok user", "/api/tiktok/user?user=natgeo",
+  ["ok", "user", "videos", "nickname", "signature", "followers", "hearts",
+   "following", "avatar", "verified", "private", "author", "authorUrl"]),
+ ("oembed yt", "/api/oembed?url=" + urllib.parse.quote("https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+  ["ok", "title", "author", "thumbnail"]),
+]
+
+# Every video row in a TikTok profile has to carry an id and a caption field.
+ROW_KEYS = [("tiktok user", "/api/tiktok/user?user=natgeo", "videos", ["id", "caption"])]
+
 out = []
 for name, path in tests:
     try:
@@ -70,6 +90,32 @@ for name, path, field, minimum in CONTENT:
                    ("PASS" if count >= minimum else "FAIL expected>=" + str(minimum)))
     except Exception as e:
         out.append("CONTENT " + name + "|ERR|" + type(e).__name__ + "|" + str(e)[:160])
+
+def _get_json(path, timeout):
+    rq = urllib.request.Request(BASE + path, headers={"User-Agent": "test"})
+    with urllib.request.urlopen(rq, timeout=timeout) as r:
+        return json.loads(r.read())
+
+
+for name, path, keys in SHAPE:
+    try:
+        payload = _get_json(path, 40)
+        missing = [k for k in keys if k not in payload]
+        out.append("SHAPE " + name + "|" + ("PASS" if not missing else
+                   "FAIL missing " + ",".join(missing)))
+    except Exception as e:
+        out.append("SHAPE " + name + "|ERR|" + type(e).__name__ + "|" + str(e)[:160])
+
+for name, path, field, keys in ROW_KEYS:
+    try:
+        rows = _get_json(path, 40).get(field) or []
+        bad = [i for i, row in enumerate(rows) if not isinstance(row, dict) or
+               any(k not in row for k in keys)]
+        out.append("ROWS " + name + "|" + field + "=" + str(len(rows)) + "|" +
+                   ("PASS" if rows and not bad else
+                    ("FAIL rows " + str(bad) if rows else "FAIL empty")))
+    except Exception as e:
+        out.append("ROWS " + name + "|ERR|" + type(e).__name__ + "|" + str(e)[:160])
 
 import os
 open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_server.txt"),

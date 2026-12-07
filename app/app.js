@@ -234,7 +234,11 @@ function parseInput(raw) {
 
     if (head === 'home') return { kind: 'home' };
     if (head === 'search') {
-      return { kind: 'search', q: qs.get('q') || decodeURIComponent(parts.slice(1).join('/') || '') };
+      return {
+      kind: 'search',
+      q: qs.get('q') || decodeURIComponent(parts.slice(1).join('/') || ''),
+      tab: qs.get('tab') || ''
+    };
     }
     if (head === 'yt') {
       if (!parts[1]) return { kind: 'discover' };
@@ -256,6 +260,7 @@ function parseInput(raw) {
     if (head === 'pl') return { kind: 'playlist', id: parts[1] || '' };
     if (head === 'ttu') return { kind: 'ttuser', user: decodeURIComponent(parts[1] || '') };
     if (head === 'discover') return { kind: 'discover' };
+    if (head === 'ig' || head === 'instagram') return { kind: 'instagram', user: decodeURIComponent(parts[1] || '') };
     if (head === 'fb') {
       return { kind: 'facebook', target: decodeURIComponent(parts.slice(1).join('/') || '') };
     }
@@ -365,13 +370,14 @@ function routeToInput(route) {
   if (!route) return 'ojbs://home';
   switch (route.kind) {
     case 'home': return 'ojbs://home';
-    case 'search': return 'ojbs://search?q=' + encodeURIComponent(route.q);
+    case 'search': return 'ojbs://search?q=' + encodeURIComponent(route.q) + (route.tab ? '&tab=' + route.tab : '');
     case 'ytsearch': return 'ojbs://yts/' + encodeURIComponent(route.q);
     case 'ytch': return 'ojbs://ytch/' + encodeURIComponent(route.channel);
     case 'shorts': return 'ojbs://shorts' + (route.q ? '?q=' + encodeURIComponent(route.q) : '');
     case 'playlist': return 'ojbs://pl/' + route.id;
     case 'ttuser': return 'ojbs://ttu/' + encodeURIComponent(route.user);
     case 'discover': return 'ojbs://yt';
+    case 'instagram': return 'ojbs://ig/' + encodeURIComponent(route.user || '');
     case 'ytvideo': return 'ojbs://yt/' + route.id;
     case 'ytchannel': return 'ojbs://ytc/' + encodeURIComponent(route.channel);
     case 'tiktok': return 'ojbs://tt/' + route.id;
@@ -423,6 +429,7 @@ function titleFor(route, fallback) {
     case 'playlist': return 'Playlist';
     case 'ttuser': return '@' + (route.user || '') + ' · TikTok';
     case 'discover': return 'YouTube · Discover';
+    case 'instagram': return 'Instagram · not available anonymously';
     case 'ytvideo': return 'YouTube · ' + route.id;
     case 'ytchannel': return 'YouTube channel · ' + route.channel;
     case 'tiktok': return 'TikTok · ' + route.id;
@@ -480,6 +487,7 @@ var APP_OF = {
   oembed: 'neutral',
   blocked: 'neutral',
   facebook: 'facebook',
+  instagram: 'instagram',
   search: 'neutral',
   home: 'ojbs'
 };
@@ -704,7 +712,13 @@ RENDERERS.ytvideo = function (route) {
   iframe.loading = 'eager';
 
   var wrap = el('div', { class: 'frame-wrap' }, bar, iframe);
-  root.appendChild(wrap);
+  // Watch page: player on the left, related column on the right on desktop,
+  // stacked vertically on narrow screens.
+  var stage = el('div', { class: 'yt-watch' },
+    el('div', { class: 'yt-watch-main' }, wrap),
+    el('aside', { class: 'yt-watch-side' }));
+  root.appendChild(stage);
+  var side = stage.lastChild;
 
   apiGet('/api/oembed?url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id))
     .then(function (meta) {
@@ -719,7 +733,7 @@ RENDERERS.ytvideo = function (route) {
 
   // Related shelf, same source YouTube's own watch page uses.
   var relHost = el('div', { class: 'vt-related' });
-  root.appendChild(relHost);
+  side.appendChild(relHost);
   relHost.appendChild(loadingBlock('Loading related videos\u2026'));
   apiGet('/api/yt/related?id=' + encodeURIComponent(id))
     .then(function (data) {
@@ -731,7 +745,7 @@ RENDERERS.ytvideo = function (route) {
     })
     .catch(function () { relHost.remove(); });
 
-  return root;
+  return ytWrap(root, 'discover');
 };
 
 /* --- tiktok video --------------------------------------------------- */
@@ -1045,12 +1059,21 @@ function videoCard(item) {
   var frame = el('div', { class: 'vt-thumbwrap' }, thumbImg(item));
   if (item.length) frame.appendChild(el('span', { class: 'vt-len', text: item.length }));
 
+  var body = el('div', { class: 'vt-body' }, el('div', { class: 'vt-row' }));
+  var row = body.firstChild;
+
+  if (item.channel) {
+    row.appendChild(el('div', { class: 'vt-avatar', text: item.channel.replace(/^@/, '').slice(0, 1).toUpperCase() }));
+  }
+
+  var textCol = el('div', { class: 'vt-textcol' }, el('div', { class: 'vt-title', text: item.title }), meta);
+  row.appendChild(textCol);
+
   return el('a', {
     class: 'vt-card',
     href: 'ojbs://yt/' + item.id,
     onclick: function (ev) { ev.preventDefault(); navigate('ojbs://yt/' + item.id); }
-  }, frame, el('div', { class: 'vt-body' },
-    el('div', { class: 'vt-title', text: item.title }), meta));
+  }, frame, body);
 }
 
 function videoGrid(items) {
@@ -1082,7 +1105,41 @@ function failBlock(err, what) {
     err && err.upstream ? el('p', { class: 'vt-upstream', text: 'Upstream said: HTTP ' + err.upstream }) : null);
 }
 
-function appSearchBar(placeholder, onSearch, chips) {
+function attachSuggestions(input, form) {
+  var box = el('div', { class: 'vt-suggest', hidden: true });
+  form.appendChild(box);
+  var timer = null;
+  function hide() { box.hidden = true; box.textContent = ''; }
+  input.addEventListener('input', function () {
+    var value = input.value.trim();
+    if (timer) clearTimeout(timer);
+    if (value.length < 2) { hide(); return; }
+    timer = setTimeout(function () {
+      apiGet('/api/yt/suggest?q=' + encodeURIComponent(value)).then(function (data) {
+        var items = data.items || [];
+        if (!items.length || input.value.trim() !== value) { hide(); return; }
+        box.textContent = '';
+        items.forEach(function (text) {
+          box.appendChild(el('button', {
+            class: 'vt-suggest-item',
+            type: 'button',
+            text: text,
+            onclick: function () {
+              input.value = text;
+              hide();
+              form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+            }
+          }));
+        });
+        box.hidden = false;
+      }).catch(hide);
+    }, 180);
+  });
+  input.addEventListener('blur', function () { setTimeout(hide, 150); });
+  return box;
+}
+
+function appSearchBar(placeholder, onSearch, chips, suggest) {
   var input = el('input', { class: 'vt-search-input', type: 'search', placeholder: placeholder, 'aria-label': placeholder });
   var form = el('form', { class: 'vt-search' }, input, el('button', { class: 'vt-search-go', type: 'submit', text: 'Search' }));
   form.addEventListener('submit', function (ev) {
@@ -1090,6 +1147,7 @@ function appSearchBar(placeholder, onSearch, chips) {
     var value = input.value.trim();
     if (value) onSearch(value);
   });
+  if (suggest) attachSuggestions(input, form);
   if (!chips || !chips.length) return form;
   var row = el('div', { class: 'vt-chips' });
   chips.forEach(function (chip) {
@@ -1113,7 +1171,7 @@ RENDERERS.discover = function () {
   }, [
     { label: 'Music' }, { label: 'Gaming' }, { label: 'Documentary' },
     { label: 'Cooking' }, { label: 'Shorts', value: 'shorts' }
-  ]));
+  ], true));
   root.appendChild(el('nav', { class: 'vt-nav' },
     navLink('Discover', 'ojbs://yt'),
     navLink('Shorts', 'ojbs://shorts'),
@@ -1134,8 +1192,49 @@ RENDERERS.discover = function () {
     host.textContent = '';
     host.appendChild(failBlock(err, 'Discover is unavailable'));
   });
-  return root;
+  return ytWrap(root, 'discover');
 };
+
+/* YouTube's own furniture: a left rail of destinations around whatever page is
+   open. Wrapping each renderer keeps the rail in one place instead of six. */
+var YT_RAIL = [
+  { label: 'Discover', input: 'ojbs://yt', key: 'discover' },
+  { label: 'Shorts', input: 'ojbs://shorts', key: 'shorts' },
+  { label: 'Search', input: 'ojbs://search?q=', key: 'search' }
+];
+var YT_RAIL_CHANNELS = ['@GoogleDevelopers', '@NASA', '@NatGeo', '@Vox'];
+
+function ytWrap(root, active) {
+  var shell = el('div', { class: 'yt-shell' });
+  var title = root.getAttribute('data-title');
+  if (title) shell.setAttribute('data-title', title);
+
+  var rail = el('aside', { class: 'yt-rail' });
+  rail.appendChild(el('div', { class: 'yt-rail-brand', text: 'YouTube' }));
+
+  YT_RAIL.forEach(function (item) {
+    rail.appendChild(el('a', {
+      class: 'yt-rail-link' + (item.key === active ? ' is-active' : ''),
+      href: item.input,
+      onclick: function (ev) { ev.preventDefault(); navigate(item.input); },
+      text: item.label
+    }));
+  });
+
+  rail.appendChild(el('div', { class: 'yt-rail-label', text: 'Channels' }));
+  YT_RAIL_CHANNELS.forEach(function (handle) {
+    rail.appendChild(el('a', {
+      class: 'yt-rail-link yt-rail-sub',
+      href: 'ojbs://ytch/' + encodeURIComponent(handle),
+      onclick: function (ev) { ev.preventDefault(); navigate('ojbs://ytch/' + encodeURIComponent(handle)); },
+      text: handle
+    }));
+  });
+
+  shell.appendChild(rail);
+  shell.appendChild(el('div', { class: 'yt-main' }, root));
+  return shell;
+}
 
 function navLink(label, target) {
   return el('a', {
@@ -1154,7 +1253,7 @@ RENDERERS.ytsearch = function (route) {
   root.setAttribute('data-title', 'YouTube: ' + q);
   root.appendChild(appSearchBar('Search YouTube', function (value) {
     navigate('ojbs://yts/' + encodeURIComponent(value));
-  }));
+  }, true));
   root.appendChild(sectionHead('Results', q));
 
   var host = el('div');
@@ -1170,7 +1269,7 @@ RENDERERS.ytsearch = function (route) {
     host.textContent = '';
     host.appendChild(failBlock(err, 'Search failed'));
   });
-  return root;
+  return ytWrap(root, 'search');
 };
 
 /* --- YouTube: shorts ------------------------------------------------ */
@@ -1181,7 +1280,7 @@ RENDERERS.shorts = function (route) {
   root.setAttribute('data-title', 'Shorts' + (q ? ': ' + q : ''));
   root.appendChild(appSearchBar('Search Shorts', function (value) {
     navigate('ojbs://shorts?q=' + encodeURIComponent(value));
-  }));
+  }, true));
   root.appendChild(sectionHead('Shorts', q || 'Popular right now'));
 
   var feed = el('div', { class: 'vt-shorts' });
@@ -1213,7 +1312,7 @@ RENDERERS.shorts = function (route) {
     feed.textContent = '';
     feed.appendChild(failBlock(err, 'Shorts unavailable'));
   });
-  return root;
+  return ytWrap(root, 'shorts');
 };
 
 /* --- YouTube: channel ----------------------------------------------- */
@@ -1224,7 +1323,7 @@ RENDERERS.ytch = function (route) {
   root.setAttribute('data-title', 'YouTube channel \u00b7 ' + channel);
   root.appendChild(appSearchBar('Search YouTube', function (value) {
     navigate('ojbs://yts/' + encodeURIComponent(value));
-  }));
+  }, true));
 
   var host = el('div');
   root.appendChild(host);
@@ -1240,7 +1339,7 @@ RENDERERS.ytch = function (route) {
     host.textContent = '';
     host.appendChild(failBlock(err, 'Channel unavailable'));
   });
-  return root;
+  return ytWrap(root, 'discover');
 };
 
 /* --- YouTube: playlist ---------------------------------------------- */
@@ -1261,7 +1360,7 @@ RENDERERS.playlist = function (route) {
     host.textContent = '';
     host.appendChild(failBlock(err, 'Playlist unavailable'));
   });
-  return root;
+  return ytWrap(root, 'discover');
 };
 
 /* --- TikTok: creator profile ---------------------------------------- */
@@ -1294,45 +1393,81 @@ RENDERERS.ttuser = function (route) {
 
   apiGet('/api/tiktok/user?user=' + encodeURIComponent(user)).then(function (data) {
     host.textContent = '';
-    var avatar = data.thumbnail
-      ? el('img', { class: 'tt-avatar', src: data.thumbnail, alt: '', referrerpolicy: 'no-referrer' })
-      : el('div', { class: 'tt-avatar' });
-    host.appendChild(el('div', { class: 'tt-head' }, avatar,
-      el('div', { class: 'tt-id' },
-        el('h2', { text: data.author || ('@' + user) }),
-        el('span', { class: 'tt-handle', text: '@' + user }),
-        el('a', {
-          class: 'tt-ext',
-          href: 'https://www.tiktok.com/@' + encodeURIComponent(user),
-          target: '_blank',
-          rel: 'noopener noreferrer nofollow',
-          text: 'Open on TikTok'
-        }))));
+    var handle = data.user || user;
+    var seen = data.videos || [];
 
-    var videos = data.videos || [];
-    if (!videos.length) {
+    if (!seen.length) {
       host.appendChild(emptyBlock('No public videos', 'TikTok returned no public videos for this creator.'));
       return;
     }
-    host.appendChild(sectionHead('Videos', videos.length + ' public'));
-    var grid = el('div', { class: 'tt-grid' });
-    videos.slice(0, 12).forEach(function (video) {
+
+    // Header built from the fields the creator embed actually carries:
+    // nickname, handle, follower/heart/following counts, signature, avatar.
+    var avatar = data.avatar || data.thumbnail
+      ? el('img', { class: 'tt-avatar', src: data.avatar || data.thumbnail, alt: '', referrerpolicy: 'no-referrer' })
+      : el('div', { class: 'tt-avatar', text: (data.nickname || handle).slice(0, 1).toUpperCase() });
+
+    var nameLine = el('div', { class: 'tt-nameline' }, el('h2', { text: data.nickname || ('@' + handle) }));
+    if (data.verified) nameLine.appendChild(el('span', { class: 'tt-verified', text: 'Verified' }));
+
+    var stats = el('div', { class: 'tt-stats' });
+    function stat(value, label) {
+      if (!value) return;
+      stats.appendChild(el('span', { class: 'tt-stat' },
+        el('b', { text: String(value) }),
+        el('span', { text: label })));
+    }
+    stat(data.followers, 'Followers');
+    stat(data.following, 'Following');
+    stat(data.hearts, 'Likes');
+
+    var idBlock = el('div', { class: 'tt-id' },
+      nameLine,
+      el('span', { class: 'tt-handle', text: '@' + handle }),
+      stats);
+
+    if (data.signature) idBlock.appendChild(el('p', { class: 'tt-bio', text: data.signature }));
+
+    idBlock.appendChild(el('a', {
+      class: 'tt-ext',
+      href: 'https://www.tiktok.com/@' + encodeURIComponent(handle),
+      target: '_blank',
+      rel: 'noopener noreferrer nofollow',
+      text: 'Open on TikTok'
+    }));
+
+    host.appendChild(el('div', { class: 'tt-head' }, avatar, idBlock));
+
+    // Vertical feed: one video per snap position, caption underneath. The
+    // official player is framed (verified framable), and the caption is the
+    // real one parsed from the creator embed, so nothing here is invented.
+    var feed = el('div', { class: 'tt-feed' });
+    host.appendChild(feed);
+
+    var shown = seen.slice(0, 12);
+    shown.forEach(function (video) {
       var frame = document.createElement('iframe');
-      frame.className = 'tt-tile-frame';
+      frame.className = 'tt-feed-frame';
       frame.src = 'https://www.tiktok.com/player/v1/' + encodeURIComponent(video.id) + '?autoplay=0&loop=0';
-      frame.title = 'TikTok video ' + video.id;
+      frame.title = video.caption || ('TikTok video ' + video.id);
       frame.loading = 'lazy';
       frame.setAttribute('allow', 'encrypted-media; picture-in-picture; fullscreen');
       frame.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
-      grid.appendChild(el('div', { class: 'tt-tile' }, frame,
-        el('a', {
-          class: 'tt-tile-open',
-          href: 'ojbs://tt/' + video.id,
-          onclick: function (ev) { ev.preventDefault(); navigate('ojbs://tt/' + video.id); },
-          text: 'Open'
-        })));
+
+      var cap = el('div', { class: 'tt-feed-cap' });
+      if (video.caption) cap.appendChild(el('p', { class: 'tt-feed-text', text: video.caption }));
+      cap.appendChild(el('a', {
+        class: 'tt-feed-open',
+        href: 'https://www.tiktok.com/@' + encodeURIComponent(handle) + '/video/' + video.id,
+        target: '_blank',
+        rel: 'noopener noreferrer nofollow',
+        text: 'Open on TikTok'
+      }));
+
+      feed.appendChild(el('article', { class: 'tt-feed-item' }, frame, cap));
     });
-    host.appendChild(grid);
+
+    host.appendChild(el('p', { class: 'vt-note', text: 'TikTok publishes twelve public videos per creator to an anonymous reader and offers no pagination, so this feed stops at twelve. It is the full public set, not a truncation of a larger anonymous list.' }));
   }).catch(function (err) {
     host.textContent = '';
     host.appendChild(failBlock(err, 'Creator unavailable'));
@@ -1342,75 +1477,182 @@ RENDERERS.ttuser = function (route) {
 
 /* --- search --------------------------------------------------------- */
 
+/* --- instagram ------------------------------------------------------- */
+
+/* Measured, not assumed. Every anonymous read path Instagram publishes was
+   tried with and without its public web app-id. All of them are refused, so
+   this page states the measurement instead of framing a login wall. */
+
+var INSTAGRAM_MEASURED = [
+  { call: 'i.instagram.com/api/v1/users/web_profile_info', result: '429 Too Many Requests' },
+  { call: 'instagram.com/{user}/?__a=1&__d=dis', result: '403 / 401, login wall' },
+  { call: 'instagram.com/api/v1/users/web_profile_info', result: '429 Too Many Requests' },
+  { call: 'same calls with X-IG-App-ID 936619743392459', result: '429, unchanged' },
+  { call: 'api.instagram.com/oembed', result: '200 but an HTML login page' },
+  { call: 'instagram.com/p/{code}/embed/', result: 'X-Frame-Options: DENY' }
+];
+
+RENDERERS.instagram = function (route) {
+  var user = (route.user || '').replace(/^@/, '');
+  var root = el('div', { class: 'vt-app vt-instagram' });
+  root.setAttribute('data-title', 'Instagram \u00b7 not available anonymously');
+
+  root.appendChild(sectionHead('Instagram', user ? '@' + user : 'Unavailable anonymously'));
+  root.appendChild(el('p', { class: 'vt-note', text: 'Instagram requires a session for every public read. OJBS tried the anonymous paths it publishes, with and without its public web app-id, and recorded what each one returned. Nothing here is a login wall being framed, and nothing here is invented content.' }));
+
+  var table = el('div', { class: 'ig-table' });
+  INSTAGRAM_MEASURED.forEach(function (row) {
+    table.appendChild(el('div', { class: 'ig-row' },
+      el('code', { class: 'ig-call', text: row.call }),
+      el('span', { class: 'ig-result', text: row.result })));
+  });
+  root.appendChild(table);
+
+  root.appendChild(el('p', { class: 'vt-note', text: 'Alternative frontends were checked too, because reusing one would have been better than refusing. Every instance tried was Cloudflare-blocked, offline, or returning 404, and a volunteer instance is a dependency and an uptime risk OJBS will not take on your behalf.' }));
+
+  var actions = el('div', { class: 'st-handoff-row' });
+  if (user) {
+    actions.appendChild(el('a', {
+      class: 'st-handoff',
+      href: 'https://www.instagram.com/' + encodeURIComponent(user) + '/',
+      target: '_blank',
+      rel: 'noopener noreferrer nofollow',
+      text: 'Open @' + user + ' on Instagram'
+    }));
+  }
+  actions.appendChild(el('a', {
+    class: 'st-handoff',
+    href: 'https://www.instagram.com/',
+    target: '_blank',
+    rel: 'noopener noreferrer nofollow',
+    text: 'Open Instagram'
+  }));
+  root.appendChild(actions);
+
+  return root;
+};
+
+/* --- unified search -------------------------------------------------- */
+
+/* One query, several platforms, each result set kept visibly separate. The
+   tabs are not decoration: a tab exists only where OJBS can actually answer,
+   and a platform that refuses anonymous search says so in its own tab instead
+   of pretending to have results. */
+
+var SEARCH_TABS = [
+  { key: 'youtube', label: 'YouTube' },
+  { key: 'tiktok', label: 'TikTok' },
+  { key: 'reddit', label: 'Reddit' },
+  { key: 'instagram', label: 'Instagram' }
+];
+
 RENDERERS.search = function (route) {
   var q = (route.q || '').trim();
   if (!q) return RENDERERS.home();
 
   var enc = encodeURIComponent(q);
-  var looksLikeSub = /^[A-Za-z0-9_]{2,21}$/.test(q);
+  var active = SEARCH_TABS.some(function (t) { return t.key === route.tab; }) ? route.tab : 'youtube';
 
-  var targets = [
-    { name: 'YouTube', url: 'https://www.youtube.com/results?search_query=' + enc, note: 'No anonymous search API without a developer key' },
-    { name: 'Reddit', url: 'https://www.reddit.com/search/?q=' + enc, note: 'Search JSON is auth-gated; feed reads are not' },
-    { name: 'X', url: 'https://x.com/search?q=' + enc, note: 'Requires an X session' },
-    { name: 'TikTok', url: 'https://www.tiktok.com/search?q=' + enc, note: 'Requires a TikTok session for search' },
-    { name: 'Pinterest', url: 'https://www.pinterest.com/search/pins/?q=' + enc, note: 'Requires a Pinterest session for search' }
-  ];
+  var root = el('div', { class: 'vt-app vt-search-app' });
+  root.setAttribute('data-title', 'Search: ' + q);
+  root.appendChild(appSearchBar('Search every platform', function (value) {
+    navigate('ojbs://search?q=' + encodeURIComponent(value) + (active === 'youtube' ? '' : '&tab=' + active));
+  }, null, true));
 
-  var parts = [
-    el('h1', { text: 'Search: ' + q }),
-    el('p', { class: 'lede', text: 'YouTube results below are live and fetched anonymously. The other platforms expose no anonymous search endpoint, so those rows hand off.' })
-  ];
-
-  var ytHost = el('div', { class: 'vt-app vt-youtube' });
-  ytHost.appendChild(appSearchBar('Search YouTube', function (value) {
-    navigate('ojbs://yts/' + encodeURIComponent(value));
-  }));
-  var ytResults = el('div');
-  ytHost.appendChild(ytResults);
-  ytResults.appendChild(loadingBlock('Searching YouTube\u2026'));
-  apiGet('/api/yt/search?q=' + encodeURIComponent(q)).then(function (data) {
-    ytResults.textContent = '';
-    var items = data.items || [];
-    if (!items.length) { ytResults.appendChild(emptyBlock('No results', 'YouTube returned no videos for that query.')); return; }
-    ytResults.appendChild(videoGrid(items));
-  }).catch(function (err) {
-    ytResults.textContent = '';
-    ytResults.appendChild(failBlock(err, 'YouTube search failed'));
+  var tabBar = el('div', { class: 'st-tabs', role: 'tablist' });
+  SEARCH_TABS.forEach(function (tab) {
+    tabBar.appendChild(el('button', {
+      class: 'st-tab' + (tab.key === active ? ' is-active' : ''),
+      type: 'button',
+      role: 'tab',
+      'aria-selected': tab.key === active ? 'true' : 'false',
+      text: tab.label,
+      onclick: function () {
+        navigate('ojbs://search?q=' + enc + (tab.key === 'youtube' ? '' : '&tab=' + tab.key));
+      }
+    }));
   });
-  parts.push(ytHost);
+  root.appendChild(tabBar);
 
-  if (looksLikeSub) {
-    parts.push(el('div', { class: 'actions' },
+  var panel = el('div', { class: 'st-panel' });
+  root.appendChild(panel);
+
+  if (active === 'youtube') {
+    panel.appendChild(sectionHead('YouTube', 'Live results, fetched anonymously'));
+    var marked = el('div');
+    panel.appendChild(marked);
+    marked.appendChild(loadingBlock('Searching YouTube'));
+
+    apiGet('/api/yt/search?q=' + enc).then(function (data) {
+      marked.textContent = '';
+      var items = data.items || [];
+      if (!items.length) {
+        marked.appendChild(emptyBlock('No results', 'YouTube returned no videos for that query.'));
+        return;
+      }
+      marked.appendChild(videoGrid(items));
+    }).catch(function (err) {
+      marked.textContent = '';
+      marked.appendChild(failBlock(err, 'YouTube search failed'));
+    });
+  }
+
+  if (active === 'tiktok') {
+    panel.appendChild(sectionHead('TikTok', 'Creator pages only'));
+    panel.appendChild(el('p', { class: 'vt-note', text: 'TikTok answers no search request without a session. Every keyless call to its search endpoint is refused or returns an empty payload. OJBS will not sign in for you, so there are no TikTok search results to show. What does work anonymously is opening a creator and playing their twelve public videos, so the search box below goes straight to a creator page.' }));
+    panel.appendChild(appSearchBar('Open a TikTok creator by @handle', function (value) {
+      navigate('ojbs://ttu/' + encodeURIComponent(value.replace(/^@/, '')));
+    }));
+    panel.appendChild(el('div', { class: 'vt-chips' }, ['natgeo', 'nasa', 'redbull', 'netflix'].map(function (handle) {
+      return el('button', {
+        class: 'vt-chip',
+        type: 'button',
+        text: '@' + handle,
+        onclick: function () { navigate('ojbs://ttu/' + handle); }
+      });
+    })));
+    panel.appendChild(el('a', {
+      class: 'st-handoff',
+      href: 'https://www.tiktok.com/search?q=' + enc,
+      target: '_blank',
+      rel: 'noopener noreferrer nofollow',
+      text: 'Open this query on TikTok'
+    }));
+  }
+
+  if (active === 'reddit') {
+    panel.appendChild(sectionHead('Reddit', 'Depends on where OJBS runs'));
+    panel.appendChild(el('p', { class: 'vt-note', text: 'Reddit publishes public JSON and Atom listings, and OJBS reads them directly with no account. Reddit also blocks anonymous traffic from datacentre IPs, which is where this server is almost certainly running if you see this notice. From a home connection the same endpoints answer normally. Try a community directly, or open the search on Reddit.' }));
+    panel.appendChild(el('div', { class: 'st-handoff-row' },
       el('button', {
-        class: 'btn primary',
+        class: 'vt-chip',
+        type: 'button',
         text: 'Try r/' + q,
-        onclick: function () { navigate('ojbs://rd/' + encodeURIComponent(q) + '?sort=hot'); }
+        onclick: function () { navigate('ojbs://rd/' + enc + '?sort=hot'); }
       }),
-      el('button', {
-        class: 'btn',
-        text: 'Try @' + q + ' on YouTube',
-        onclick: function () { navigate('ojbs://ytc/' + encodeURIComponent('@' + q)); }
+      el('a', {
+        class: 'st-handoff',
+        href: 'https://www.reddit.com/search/?q=' + enc,
+        target: '_blank',
+        rel: 'noopener noreferrer nofollow',
+        text: 'Open this query on Reddit'
       })));
   }
 
-  var cards = targets.map(function (t) {
-    return el('a', {
-      class: 'card',
-      href: t.url,
+  if (active === 'instagram') {
+    panel.appendChild(sectionHead('Instagram', 'Not available anonymously'));
+    panel.appendChild(el('p', { class: 'vt-note', text: 'Instagram requires a session for every public read. OJBS measured this rather than assuming it: the public profile API answers 429, the legacy ?__a=1 path answers 403 or 401 with a login wall, sending the public web app-id changes nothing, and every unrelated alternative frontend tried was either Cloudflare-blocked, offline or returning 404. Post and reel embeds send X-Frame-Options: DENY. There is no honest way to show Instagram content here, so this tab tells you that instead of showing a broken frame.' }));
+    panel.appendChild(el('a', {
+      class: 'st-handoff',
+      href: 'https://www.instagram.com/explore/search/keyword/?q=' + enc,
       target: '_blank',
-      rel: 'noopener noreferrer nofollow'
-    },
-      el('div', { class: 'card-title', text: t.name }),
-      el('div', { class: 'card-sub', text: t.note }));
-  });
+      rel: 'noopener noreferrer nofollow',
+      text: 'Open this query on Instagram'
+    }));
+  }
 
-  parts.push(el('h2', { text: 'Search on other platforms' }));
-  parts.push(el('div', { class: 'grid platforms' }, cards));
-  parts.push(notice('partial', 'Why the other rows hand off',
-    'Reddit, X, TikTok and Pinterest all require a session before they will answer a search query. OJBS will not sign in for you, so those open on the platform itself. YouTube search above is the one that works anonymously, and it works in-app.'));
-
-  return page(parts);
+  root.appendChild(el('p', { class: 'vt-note', text: 'Results are kept inside their own tab on purpose. Mixing platforms into one ranked list would imply a comparison OJBS cannot honestly make.' }));
+  return root;
 };
 
 /* ------------------------------------------------------------- chrome UI */

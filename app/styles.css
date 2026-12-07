@@ -515,3 +515,164 @@ body[data-app="facebook"] { --accent: #1877f2; --accent-2: #4f9bff; }
 
 /* related shelf under a watch page */
 .vt-related { margin-top: 28px; border-top: 1px solid var(--line); padding-top: 20px; }
+
+
+/* ===================================================== youtube shell */
+
+.yt-shell { display: flex; gap: 0; max-width: 1440px; margin: 0 auto; align-items: flex-start; }
+.yt-main { flex: 1 1 auto; min-width: 0; }
+.yt-main .vt-app { max-width: none; }
+
+.yt-rail {
+  flex: 0 0 200px; position: sticky; top: 8px;
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 18px 10px 18px 6px;
+}
+.yt-rail-brand {
+  font-size: 1.02rem; font-weight: 800; letter-spacing: -0.02em;
+  color: var(--text); padding: 0 10px 12px;
+}
+.yt-rail-link {
+  display: block; text-decoration: none; color: var(--text-dim);
+  font-size: 0.88rem; font-weight: 600; padding: 9px 12px; border-radius: 9px;
+}
+.yt-rail-link:hover { background: var(--bg-elev-2); color: var(--text); }
+.yt-rail-link.is-active { background: var(--bg-elev-2); color: var(--text); }
+.yt-rail-link.is-active::before {
+  content: ''; position: absolute; margin-left: -10px; margin-top: 2px;
+  width: 3px; height: 14px; border-radius: 2px; background: var(--accent);
+}
+.yt-rail-label {
+  margin: 16px 0 6px; padding: 0 12px; font-size: 0.72rem;
+  text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-faint);
+}
+.yt-rail-sub { font-size: 0.84rem; font-weight: 500; }
+
+/* watch page: player left, related right */
+.yt-watch { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 22px; align-items: start; }
+.yt-watch-main { min-width: 0; }
+.yt-watch-side { min-width: 0; }
+.yt-watch-side .vt-related { margin-top: 0; border-top: 0; padding-top: 0; }
+.yt-watch-side .vt-grid { grid-template-columns: 1fr; gap: 12px; }
+.yt-watch-side .vt-thumbwrap { border-radius: 9px; }
+
+/* card internals */
+.vt-row { display: flex; gap: 10px; align-items: flex-start; }
+.vt-textcol { min-width: 0; flex: 1 1 auto; }
+.vt-avatar {
+  flex: 0 0 auto; width: 34px; height: 34px; border-radius: 50%;
+  display: grid; place-items: center; font-size: 0.86rem; font-weight: 700;
+  background: var(--bg-elev-2); color: var(--text-dim);
+  border: 1px solid var(--line); margin-top: 2px;
+}
+
+/* suggestions */
+.vt-search { position: relative; }
+.vt-suggest {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 40;
+  background: var(--bg-elev); border: 1px solid var(--line); border-radius: 12px;
+  padding: 6px; box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+  max-height: 300px; overflow-y: auto;
+}
+.vt-suggest[hidden] { display: none; }
+.vt-suggest-item {
+  display: block; width: 100%; text-align: left; cursor: pointer;
+  background: transparent; border: 0; color: var(--text-dim);
+  font: inherit; font-size: 0.88rem; padding: 9px 12px; border-radius: 8px;
+}
+.vt-suggest-item:hover { background: var(--bg-elev-2); color: var(--text); }
+
+/* ===================================================== tiktok feed */
+
+.tt-nameline { display: flex; align-items: center; gap: 8px; }
+.tt-verified {
+  font-size: 0.68rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase;
+  color: #08090c; background: var(--accent); border-radius: 999px; padding: 2px 8px;
+}
+.tt-stats { display: flex; gap: 16px; margin-top: 6px; flex-wrap: wrap; }
+.tt-stat { display: flex; align-items: baseline; gap: 5px; font-size: 0.82rem; color: var(--text-faint); }
+.tt-stat b { color: var(--text); font-size: 0.92rem; }
+.tt-bio { margin: 8px 0 0; font-size: 0.85rem; color: var(--text-dim); line-height: 1.5; max-width: 62ch; }
+
+.tt-feed {
+  display: flex; flex-direction: column; gap: 16px; margin-top: 18px;
+  max-height: 82vh; overflow-y: auto; scroll-snap-type: y mandatory;
+  padding-right: 6px;
+}
+.tt-feed-item {
+  scroll-snap-align: center; flex: 0 0 auto;
+  width: min(420px, 100%); margin: 0 auto;
+  border: 1px solid var(--line); border-radius: 16px; overflow: hidden;
+  background: #000;
+}
+.tt-feed-frame { display: block; width: 100%; aspect-ratio: 9 / 16; border: 0; }
+.tt-feed-cap { background: var(--bg-elev); padding: 10px 14px 12px; border-top: 1px solid var(--line); }
+.tt-feed-text { margin: 0 0 8px; font-size: 0.84rem; line-height: 1.5; color: var(--text-dim); }
+.tt-feed-open { font-size: 0.76rem; font-weight: 700; color: var(--accent-2); text-decoration: none; }
+.tt-feed-open:hover { text-decoration: underline; }
+
+/* ===================================================== unified search */
+
+.st-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--line); margin: 4px 0 18px; overflow-x: auto; }
+.st-tab {
+  flex: 0 0 auto; cursor: pointer; font: inherit; font-size: 0.88rem; font-weight: 600;
+  background: transparent; border: 0; border-bottom: 2px solid transparent;
+  color: var(--text-dim); padding: 10px 14px;
+}
+.st-tab:hover { color: var(--text); }
+.st-tab.is-active { color: var(--text); border-bottom-color: var(--accent); }
+.st-handoff { display: inline-block; margin-top: 14px; font-size: 0.84rem; font-weight: 700; color: var(--accent-2); text-decoration: none; }
+.st-handoff:hover { text-decoration: underline; }
+.st-handoff-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+
+/* ===================================================== instagram */
+
+.ig-table { display: flex; flex-direction: column; gap: 1px; margin: 14px 0 18px; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.ig-row { display: flex; gap: 14px; justify-content: space-between; padding: 11px 14px; background: var(--bg-elev); flex-wrap: wrap; }
+.ig-call { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem; color: var(--text-dim); }
+.ig-result { font-size: 0.8rem; font-weight: 700; color: #ff5a76; }
+
+body[data-app="instagram"] { --accent: #d62976; --accent-2: #f77737; }
+
+/* ===================================================== responsive */
+
+@media (max-width: 1040px) {
+  .yt-watch { grid-template-columns: 1fr; }
+  .yt-watch-side .vt-related { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 18px; }
+  .yt-watch-side .vt-grid { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+}
+
+@media (max-width: 860px) {
+  .yt-shell { display: block; }
+  .yt-rail {
+    position: static; flex-direction: row; flex-wrap: nowrap; overflow-x: auto;
+    padding: 10px 12px; gap: 6px; scrollbar-width: none;
+  }
+  .yt-rail::-webkit-scrollbar { display: none; }
+  .yt-rail-brand, .yt-rail-label { display: none; }
+  .yt-rail-link {
+    flex: 0 0 auto; padding: 7px 14px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--bg-elev-2);
+  }
+  .yt-rail-link.is-active::before { display: none; }
+  .yt-rail-sub { display: none; }
+}
+
+@media (max-width: 720px) {
+  .vt-app { padding: 14px 12px 56px; }
+  .vt-grid { grid-template-columns: 1fr 1fr; gap: 14px 10px; }
+  .vt-title { font-size: 0.84rem; }
+  .vt-avatar { display: none; }
+  .tt-grid { grid-template-columns: 1fr 1fr; }
+  .tt-avatar { width: 62px; height: 62px; }
+  .tt-feed { max-height: none; overflow: visible; scroll-snap-type: none; }
+  .tt-feed-item { width: 100%; }
+  .st-tabs { gap: 2px; }
+  .st-tab { padding: 9px 11px; font-size: 0.84rem; }
+  .ig-row { flex-direction: column; gap: 4px; }
+}
+
+@media (max-width: 480px) {
+  .vt-grid { grid-template-columns: 1fr; }
+  .tt-grid { grid-template-columns: 1fr; }
+}

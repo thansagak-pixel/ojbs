@@ -116,6 +116,14 @@ EMBED_HOSTS = {
     "www.tiktok.com": [re.compile(r"^/embed/@[A-Za-z0-9_.]{2,32}$")],
 }
 
+# YouTube's public search-suggestion endpoint. It needs no key, no account and no
+# cookie; it is the same endpoint the youtube.com search box calls on every
+# keystroke. The query is the only variable part of the URL and it is validated
+# before the URL is built.
+SUGGEST_HOSTS = {
+    "suggestqueries.google.com": [re.compile(r"^/complete/search$")],
+}
+
 # YouTube's own web client talks to these endpoints. They are public, need no
 # account, and the key below is the one embedded in every youtube.com page. Used
 # only for search and related-video listing, the two things no RSS feed covers.
@@ -600,6 +608,132 @@ def resolve_channel_id(handle: str) -> str:
     return match.group(1)
 
 
+def _read_json_string(text: str, start: int) -> tuple[str, int]:
+    """Read a JSON string body that begins immediately after its opening quote."""
+    backslash = chr(92)
+    index = start
+    kept = []
+    while index < len(text):
+        char = text[index]
+        if char == backslash:
+            kept.append(text[index:index + 2])
+            index += 2
+            continue
+        if char == '"':
+            break
+        kept.append(char)
+        index += 1
+    raw = "".join(kept)
+    try:
+        return json.loads('"' + raw + '"'), index + 1
+    except ValueError:
+        return raw, index + 1
+
+
+def _json_field(text: str, key: str) -> str:
+    """Read a string or a bare number field out of an embedded JSON blob."""
+    quoted = '"' + key + '":"'
+    at = text.find(quoted)
+    if at >= 0:
+        return _read_json_string(text, at + len(quoted))[0]
+
+    bare = '"' + key + '":'
+    at = text.find(bare)
+    if at < 0:
+        return ""
+    index = at + len(bare)
+    start = index
+    while index < len(text) and (text[index].isdigit() or text[index] == "."):
+        index += 1
+    return text[start:index]
+
+
+def _json_flag(text: str, key: str):
+    marker = '"' + key + '":'
+    at = text.find(marker)
+    if at < 0:
+        return None
+    return text[at + len(marker):at + len(marker) + 5].startswith("true")
+
+
+def tiktok_profile(html: str) -> dict:
+    """Pull the public profile and the recent-video list out of a creator embed.
+
+    The embed page is server-rendered HTML with a JSON blob in it. Parsing the
+    blob as a whole is fragile because TikTok changes the wrapper; reading the
+    handful of keys OJBS actually shows survives those changes.
+    """
+    videos = []
+    seen = set()
+
+    start = html.find('"videoList":[')
+    region = html[start:start + 60000] if start >= 0 else ""
+    for match in re.finditer(r'"id":"(\d{15,25})"', region):
+        video_id = match.group(1)
+        if video_id in seen:
+            continue
+        seen.add(video_id)
+        caption = ""
+        desc_at = region.find('"desc":"', match.end())
+        if 0 <= desc_at < match.end() + 400:
+            caption = _read_json_string(region, desc_at + len('"desc":"'))[0]
+        videos.append({"id": video_id, "caption": caption[:280]})
+
+    # The sliced region can start mid-list, so sweep the whole document for ids
+    # the slice missed. Order is preserved because the sweep only appends.
+    for match in re.finditer(r'"id":"(\d{15,25})"', html):
+        video_id = match.group(1)
+        if video_id not in seen:
+            seen.add(video_id)
+            videos.append({"id": video_id, "caption": ""})
+
+    if not videos:
+        # Fall back to ids anywhere in the document; captions are optional.
+        for match in re.finditer(r'"id":"(\d{15,25})"', html):
+            video_id = match.group(1)
+            if video_id not in seen:
+                seen.add(video_id)
+                videos.append({"id": video_id, "caption": ""})
+
+    return {
+        "videos": videos[:40],
+        "handle": _json_field(html, "uniqueId"),
+        "nickname": _json_field(html, "nickname"),
+        "signature": _json_field(html, "signature"),
+        "followers": _json_field(html, "followerCount"),
+        "hearts": _json_field(html, "heartCount"),
+        "following": _json_field(html, "followingCount"),
+        "avatar": _json_field(html, "avatarThumbUrl"),
+        "verified": _json_flag(html, "verified"),
+        "private": _json_flag(html, "privateAccount"),
+    }
+
+
+def yt_suggest(query: str) -> dict:
+    """Autocomplete suggestions for the YouTube search box.
+
+    The firefox client returns plain JSON: [query, [suggestion, ...]]. Other
+    clients wrap the same data in a JSONP call, which would only need stripping.
+    """
+    url = (
+        "https://suggestqueries.google.com/complete/search"
+        "?client=firefox&ds=yt&q=" + urllib.parse.quote(query, safe="")
+    )
+    check_host(url, SUGGEST_HOSTS)
+    status, body, _headers = fetch(url, accept="application/json")
+    if status != 200:
+        raise UpstreamError("YouTube suggestions are unavailable.", 424)
+
+    try:
+        payload = json.loads(body.decode("utf-8", "ignore"))
+    except ValueError:
+        raise UpstreamError("YouTube sent something that was not suggestions.", 502)
+
+    raw = payload[1] if isinstance(payload, list) and len(payload) > 1 else []
+    items = [item for item in raw if isinstance(item, str) and item.strip()][:10]
+    return {"ok": True, "query": query, "source": "youtube-suggest", "items": items}
+
+
 def yt_channel(requested: str) -> dict:
     resolved = requested.strip()
     if not (resolved.startswith("@") or resolved.startswith("UC") or resolved.startswith("c/")):
@@ -926,6 +1060,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/yt/discover":
             self.api_yt_discover()
             return
+        if path == "/api/yt/suggest":
+            self.api_yt_suggest(query)
+            return
         if path == "/api/capabilities":
             self.api_capabilities()
             return
@@ -1045,6 +1182,29 @@ class Handler(BaseHTTPRequestHandler):
         CACHE.put(key, result)
         self.json(200, result)
 
+    def api_yt_suggest(self, query: dict) -> None:
+        term = (query.get("q") or [""])[0].strip()[:120]
+        if len(term) < 2:
+            self.json(200, {"ok": True, "query": term, "items": []})
+            return
+
+        key = "yt:suggest:" + term.lower()
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+
+        try:
+            result = yt_suggest(term)
+        except UpstreamError as exc:
+            self.fail(exc.status, exc.message)
+            return
+
+        # Suggestions are cheap and change slowly enough that a short cache is
+        # worth it; the TTL cache default would keep a stale list for minutes.
+        CACHE.put(key, result)
+        self.json(200, result)
+
     def api_yt_discover(self) -> None:
         key = "yt:discover"
         cached = CACHE.get(key)
@@ -1099,27 +1259,28 @@ class Handler(BaseHTTPRequestHandler):
         except (UpstreamError, ValueError):
             profile = {}
 
-        # The creator embed is server-rendered HTML that names its own video ids,
-        # so the ids are parsed here and the front end renders its own grid and
-        # player rather than framing TikTok's page.
-        html = body.decode("utf-8", "ignore")
-        seen = set()
-        videos = []
-        for match in re.finditer(r'"id":"(\d{15,25})"', html):
-            video_id = match.group(1)
-            if video_id not in seen:
-                seen.add(video_id)
-                videos.append({"id": video_id})
+        # The creator embed is server-rendered HTML that names its own public
+        # videos, profile counts and captions, so all of it is parsed here and the
+        # front end renders its own grid and player rather than framing the page.
+        parsed = tiktok_profile(body.decode("utf-8", "ignore"))
 
         result = {
             "ok": True,
-            "user": user,
+            "user": parsed["handle"] or user,
             "embedUrl": embed_url,
-            "videos": videos[:40],
-            "title": profile.get("title") or f"@{user}",
-            "author": profile.get("author_name") or f"@{user}",
+            "videos": parsed["videos"],
+            "nickname": parsed["nickname"],
+            "signature": parsed["signature"],
+            "followers": parsed["followers"],
+            "hearts": parsed["hearts"],
+            "following": parsed["following"],
+            "avatar": parsed["avatar"],
+            "verified": bool(parsed["verified"]),
+            "private": bool(parsed["private"]),
+            "title": profile.get("title") or parsed["nickname"] or f"@{user}",
+            "author": profile.get("author_name") or parsed["nickname"] or f"@{user}",
             "authorUrl": profile.get("author_url") or f"https://www.tiktok.com/@{user}",
-            "thumbnail": profile.get("thumbnail_url") or "",
+            "thumbnail": parsed["avatar"] or profile.get("thumbnail_url") or "",
             "source": "tiktok-embed",
         }
         CACHE.put(key, result)

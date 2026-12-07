@@ -122,6 +122,17 @@ YouTube's own layouts changed shape underneath this: channel and playlist surfac
 `shortsLockupViewModel`. The server walks all three shapes, which is why the counts above are
 non-zero where a single-shape parser returned nothing.
 
+### YouTube — search suggestions
+
+| Endpoint | Result |
+|---|---|
+| `suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=minecraft` | **200**, plain JSON, 10 suggestions |
+| `…&ds=` (no `yt`) | 200, but general web suggestions rather than video ones |
+| 1-character query | 200 with an empty suggestion list, so the UI keeps a 2-character floor |
+
+No key, no cookie, no client version. The `firefox` client is the one that answers with JSON
+instead of a JSONP wrapper, so the proxy never has to strip a callback.
+
 ### TikTok — creator embed only
 
 | Attempt | Result |
@@ -130,7 +141,8 @@ non-zero where a single-shape parser returned nothing.
 | `api/recommend/item_list` | `{"status_code": 0}` with **no items** |
 | `api/user/detail` | empty body |
 | `tiktok.com/oembed?url=…/@user` | 200 JSON — display name and avatar |
-| `tiktok.com/embed/@user` | 200, server-rendered, **12 unique video ids parseable from the HTML** |
+| `tiktok.com/embed/@user` | 200, server-rendered, **12 unique video ids parseable from the HTML**, each with a caption where the blob carries one |
+| profile blob | nickname, signature, follower/like/following counts, avatar, `verified`, `privateAccount` all present |
 | `tiktok.com/embed/v2/@user` | 400 — only `/embed/@user` works |
 
 Consequence: OJBS can build a real creator page — parse the ids, fetch oEmbed metadata, play

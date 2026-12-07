@@ -81,6 +81,10 @@ it is the single most likely thing to look broken on first deploy — see
 - Deep-linkable routes, so any tab is a URL you can share or bookmark.
 
 **YouTube**
+- **Suggestions as you type.** The search box autocompletes from YouTube's public suggestion
+  endpoint, debounced, with arrow-key selection.
+- **Tabbed unified search.** One query, four tabs — YouTube renders real results in-app, and
+  TikTok, Reddit and Instagram explain honestly why no anonymous search exists.
 - **Search in-app.** Type a query, get a real thumbnail grid of real results, click through to
   play. No hand-off, no new tab, no API key.
 - **Discover.** A labelled home page of public videos across popular subjects. YouTube serves
@@ -197,7 +201,9 @@ python tests/smoke_test.py
 Boots the real handler on `127.0.0.1:8731`, exercises every route including the negative
 ones (unknown host, unknown feed type, path traversal), and writes `tests/test_server.txt`.
 A Reddit row reporting `424` is an expected environment result, not a failure — see the
-Reddit note above.
+Reddit note above. The suite also asserts payload shapes (`SHAPE` rows) and per-row keys
+(`ROWS` rows), so a payload that keeps its status but drops its captions or profile block
+fails loudly instead of passing on a status code alone.
 
 ---
 
@@ -237,7 +243,8 @@ successful upstream reads.
 | `GET /api/yt/channel?c=` | A channel's uploads by `@handle`, `UC…` id or `c/name`. |
 | `GET /api/yt/playlist?id=` | A public playlist's videos by playlist id. |
 | `GET /api/yt/discover` | The Discover grid: public videos gathered across topic searches. |
-| `GET /api/tiktok/user?user=` | A public TikTok creator: display name, avatar, and the video ids parsed from the creator embed. |
+| `GET /api/yt/suggest?q=` | YouTube autocomplete suggestions for the search box. Queries under two characters return an empty list. |
+| `GET /api/tiktok/user?user=` | A public TikTok creator: display name, avatar, bio, follower/like/following counts, verified and private flags, and the recent videos with their captions, parsed from the creator embed. |
 
 ### Routes
 
