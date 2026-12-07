@@ -2486,10 +2486,10 @@ RENDERERS.platforms = function () {
         onclick: canOpen ? function () { navigate(PLATFORM_HOME[row.id]); } : null
       },
         el('span', { class: 'pf-name', text: row.name }),
-        el('span', { class: 'pf-val pf-' + row.search, text: row.search }),
-        el('span', { class: 'pf-val pf-' + row.feed, text: row.feed }),
-        el('span', { class: 'pf-val pf-' + row.profile, text: row.profile }),
-        el('span', { class: 'pf-val', text: row.playback }));
+        el('span', { class: 'pf-val pf-' + row.search, 'data-label': 'Search', text: row.search }),
+        el('span', { class: 'pf-val pf-' + row.feed, 'data-label': 'Feed', text: row.feed }),
+        el('span', { class: 'pf-val pf-' + row.profile, 'data-label': 'Profile', text: row.profile }),
+        el('span', { class: 'pf-val', 'data-label': 'Playback', text: row.playback }));
       table.appendChild(cell);
       table.appendChild(el('p', { class: 'pf-note', text: row.note }));
     });

@@ -858,7 +858,7 @@ body[data-app="vimeo"]       { --accent: #1ab7ea; --accent-2: #6ad6f5; }
   .pf-row { grid-template-columns: 1fr 1fr; row-gap: 4px; }
   .pf-head { display: none; }
   .pf-name { grid-column: 1 / -1; font-size: 0.92rem; }
-  .pf-val::before { content: attr(data-label); }
+  .pf-val::before { content: attr(data-label) ": "; color: var(--muted); font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.04em; }
   .pf-note { margin-left: 4px; }
   .recent-item { padding: 10px; }
 }
