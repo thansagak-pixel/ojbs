@@ -862,3 +862,48 @@ body[data-app="vimeo"]       { --accent: #1ab7ea; --accent-2: #6ad6f5; }
   .pf-note { margin-left: 4px; }
   .recent-item { padding: 10px; }
 }
+
+/* ==================================================================
+   OJBS 2.3 — native Bluesky playback
+   The card holds a poster until the reader asks for the video, so a
+   feed of ten clips does not start ten transmuxers at once.
+   ================================================================== */
+.sc-video {
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-elev-2);
+  aspect-ratio: 16 / 9;
+  display: grid;
+  place-items: center;
+}
+.sc-video .sc-media {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  object-fit: cover;
+  border-radius: 0;
+  grid-area: 1 / 1;
+}
+.sc-video video.sc-media { object-fit: contain; background: #000; }
+.sc-play {
+  grid-area: 1 / 1;
+  z-index: 2;
+  width: 62px;
+  height: 62px;
+  border-radius: 999px;
+  border: none;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(4px);
+  transition: background 120ms ease, transform 120ms ease;
+}
+.sc-play:hover { background: rgba(0, 0, 0, 0.75); transform: scale(1.06); }
+.sc-play svg { width: 30px; height: 30px; fill: currentColor; margin-left: 3px; }
+@media (max-width: 720px) {
+  .sc-play { width: 52px; height: 52px; }
+  .sc-play svg { width: 24px; height: 24px; }
+}

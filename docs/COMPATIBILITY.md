@@ -185,6 +185,45 @@ plus `thumbnail`, `aspectRatio`), `app.bsky.embed.external#view` (`external.thum
 `com.atproto.server.describeServer` answers 501 on this host. The AppView reads above are the
 whole surface OJBS uses.
 
+### Bluesky — the video stream, measured
+The `app.bsky.embed.video#view` embed carries exactly `{$type, aspectRatio, cid, playlist,
+thumbnail}`. **There is no MP4 field**, and there is no progressive file to fall back on:
+
+| Request | Result |
+|---|---|
+| `<master-dir>/playlist.m3u8` | **200**, `application/vnd.apple.mpegurl` |
+| `<master-dir>/video.mp4` | **404** `application/json` |
+| `<master-dir>/360p/video.mp4` | **404** |
+| `<master-dir>/720p/video.mp4` | **404** |
+
+The master playlist is a variant list and is CORS-open:
+
+```
+#EXTM3U
+#EXT-X-VERSION:3
+#EXT-X-STREAM-INF:PROGRAM-ID=0,BANDWIDTH=588816,AVERAGE-BANDWIDTH=447000,CODECS="avc1.4d401e,mp4a.40.2",RESOLUTION=360x640
+360p/video.m3u8?session_id=…
+#EXT-X-STREAM-INF:PROGRAM-ID=0,BANDWIDTH=1039514,AVERAGE-BANDWIDTH=774120,CODECS="avc1.4d401f,mp4a.40.2",RESOLUTION=720x1280
+720p/video.m3u8?session_id=…
+```
+
+A variant playlist is `#EXT-X-VERSION:3`, `#EXT-X-PLAYLIST-TYPE:VOD`,
+`#EXT-X-TARGETDURATION:6`, `#EXT-X-ENDLIST`, seven `#EXTINF:6.000,` segments, and **no
+`#EXT-X-MAP`** — there is no separate fMP4 init segment. Segment URIs look like
+`video0.ts?session_id=…&dur=6.000000` and resolve against the variant's own directory.
+
+| Request | Result |
+|---|---|
+| `GET <master-dir>/playlist.m3u8` | 200, 369 B, **`Access-Control-Allow-Origin: *`** |
+| `GET <master-dir>/<variant>/video.m3u8` | 200, 603 B, **CORS `*`** |
+| `GET <master-dir>/<variant>/video0.ts` with `Range: bytes=0-2047` | **206**, 2048 B, `video/mp2t`, first byte `0x47` |
+
+So the segments are **MPEG-TS**. Chrome and Firefox cannot feed MPEG-TS to `<video>` and
+Media Source Extensions rejects it, which is why OJBS transmuxes to fragmented MP4 in the
+page (see `ARCHITECTURE.md`). CORS being `*` is what makes that legitimate: the browser is
+already allowed to read every byte, so nothing is being circumvented. Verified playing a
+real post: `readyState 4`, 1280×720, full duration buffered, audio and video both present.
+
 ## Mastodon — mastodon.social public API
 
 Probed 2026-12-07, no token, no cookie.
@@ -226,6 +265,24 @@ blocks: `{type:"image", media:[{url,width,height,type}]}` and `{type:"text", tex
 
 **Conclusion:** tag search and blog RSS both work anonymously. OJBS reads both and does not use
 the API-key surface.
+
+## Dailymotion — playback stays a hand-off, measured
+`player/metadata/video/{id}` answers 200 and `qualities.auto[0].url` is a signed
+`cdndirector.dailymotion.com/cdn/manifest/video/{id}.m3u8?sec=…&dmTs=…&dmV1st=…`. That
+manifest is deliberately gated:
+
+| Request | Result | CORS |
+|---|---|---|
+| no `Referer` | **403** `text/html` | none |
+| `Referer: https://www.dailymotion.com/` | **403** `text/html` | none |
+| `Referer` **and** `Origin: https://www.dailymotion.com` | **200**, 738 B, `application/vnd.apple.mpegurl` | **`https://www.dailymotion.com`** (not `*`) |
+
+Both a Dailymotion `Referer` and a Dailymotion `Origin` are required before the CDN serves a
+byte, and `Access-Control-Allow-Origin` is pinned to Dailymotion's own origin. A page served
+from OJBS therefore cannot read those segments, and proxying them server-side would mean
+forging both headers to defeat hotlink protection the platform set on purpose. That is the
+same line `What OJBS deliberately does not do` describes, so Dailymotion video pages keep
+their full metadata and a hand-off.
 
 ## Dailymotion — keyless public REST API
 

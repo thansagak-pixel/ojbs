@@ -1966,6 +1966,60 @@ RENDERERS.search = function (route) {
    the view says so instead of rendering an empty shell.
    ================================================================== */
 /* --- shared: social post card -------------------------------------- */
+// Bluesky publishes video as an HLS playlist whose segments are MPEG-TS.
+// Nothing renders that in <video>, so the poster stays put until the reader
+// asks for it and the transmuxer in hls.js turns the stream into fMP4 for
+// Media Source. The bytes come straight from video.bsky.app, never through
+// this server. If the browser refuses the codec, the card says so and the
+// original post is still one click away.
+function videoBlock(item) {
+  var wrap = el('div', { class: 'sc-video' });
+  var poster = el('img', {
+    class: 'sc-media', src: item.image || '', alt: '',
+    loading: 'lazy', referrerpolicy: 'no-referrer'
+  });
+  var play = el('button', { class: 'sc-play', type: 'button', 'aria-label': 'Play this video' });
+  play.appendChild(icon('M8 5v14l11-7z'));
+  wrap.appendChild(poster);
+  wrap.appendChild(play);
+
+  var started = false;
+  play.addEventListener('click', function () {
+    if (started) return;
+    started = true;
+    wrap.textContent = '';
+    var video = document.createElement('video');
+    video.className = 'sc-media';
+    video.controls = true;
+    video.playsInline = true;
+    video.preload = 'auto';
+    if (item.image) video.poster = item.image;
+    wrap.appendChild(video);
+
+    if (!window.OJBSHLS) {
+      wrap.appendChild(el('p', {
+        class: 'vt-note',
+        text: 'The player script did not load, so this video cannot be prepared.'
+      }));
+      return;
+    }
+
+    window.OJBSHLS.attach(video, item.video, {
+      onError: function (err) {
+        wrap.textContent = '';
+        wrap.appendChild(el('p', {
+          class: 'vt-note',
+          text: 'This video would not play: ' +
+            (err && err.message ? err.message : 'the stream could not be prepared') +
+            '. The original post still opens on Bluesky.'
+        }));
+      }
+    });
+  });
+
+  return wrap;
+}
+
 function socialCard(item, site) {
   var name = item.author || item.blogTitle || item.blog || '';
   var avatar = item.avatar
@@ -1983,7 +2037,9 @@ function socialCard(item, site) {
     body.appendChild(el('h3', { class: 'sc-title', text: item.title }));
   }
   if (item.text) body.appendChild(el('p', { class: 'sc-text', text: item.text }));
-  if (item.image) {
+  if (item.video) {
+    body.appendChild(videoBlock(item));
+  } else if (item.image) {
     var img = el('img', { class: 'sc-media', src: item.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
     img.addEventListener('error', function () { img.remove(); });
     body.appendChild(img);

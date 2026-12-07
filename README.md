@@ -60,10 +60,10 @@ public profile.
 | **Reddit** | ❌ | ✅ * | ✅ * | ✅ * | Reddit refuses to be framed (`SAMEORIGIN`). Its `.json` and `.rss` endpoints are the legitimate anonymous read path and OJBS uses them — see the note below, because whether they answer depends on **where the server runs**. |
 | **Pinterest** | ❌ | ❌ | ⚠️ hand-off | ❌ | `X-Frame-Options: SAMEORIGIN` plus `frame-ancestors 'self'`. `/oembed.json` works and returns real JSON, but sends no CORS header, so it must be fetched server-side — which is exactly what OJBS's proxy does. |
 | **Instagram** | ❌ | ❌ | ⚠️ hand-off | ❌ | The hardest block: `X-Frame-Options: DENY` on the site **and** on `/p/{code}/embed/` and `/reel/{code}/embed/`. The legacy `api.instagram.com/oembed` now returns an HTML login page instead of JSON. Nothing is embeddable, so OJBS hands off. |
-| **Bluesky** | ⚠️ hand-off | ✅ search + author feed | ✅ in-app | ✅ profile + feed | The best new integration. `api.bsky.app` answers `searchPosts`, `searchActors`, `getProfile` and `getAuthorFeed` with no token. Note the host: the documented alias `public.api.bsky.app` returns **403** for `searchPosts`, so OJBS calls the host that actually serves the request. Video posts expose a public HLS playlist on `video.bsky.app`; playback is a hand-off because OJBS ships no HLS player. |
+| **Bluesky** | ✅ video plays in-tab | ✅ search + author feed | ✅ in-app | ✅ profile + feed | The best new integration. `api.bsky.app` answers `searchPosts`, `searchActors`, `getProfile` and `getAuthorFeed` with no token. Note the host: the documented alias `public.api.bsky.app` returns **403** for `searchPosts`, so OJBS calls the host that actually serves the request. Video posts expose a public HLS playlist on `video.bsky.app` whose segments are MPEG-TS. No browser feeds TS to `<video>`, so the page demuxes the transport stream and re-muxes it as fragmented MP4 for Media Source Extensions. The manifest and segments are `Access-Control-Allow-Origin: *`, so the browser reads them directly and **no video byte passes through OJBS**. |
 | **Mastodon** | ⚠️ hand-off | ✅ tag + account | ⚠️ hashtags only | ✅ account + statuses | `mastodon.social` serves the standard public API: `accounts/lookup`, `accounts/{id}/statuses`, `timelines/tag/{tag}` and `trends/tags` all answer without a token. Signed-out `/api/v2/search` returns **accounts and hashtags, never statuses**, and `/api/v1/search` no longer exists — so OJBS browses by tag and by account and says exactly that instead of showing an empty search box. |
 | **Tumblr** | ⚠️ hand-off | ✅ tag search + blog RSS | ✅ in-app | ✅ blog feed | Two public surfaces. Every blog serves `/<blog>.tumblr.com/rss` (RSS 2.0, ~20 items, media inside the HTML `description`). `www.tumblr.com/search/<tag>` is server-rendered and carries its result set inside the React Query dehydrated state — 22 real posts with ids, captions, `postUrl`, tags and NPF image blocks — so tag search works without an API key. `api.tumblr.com` itself answers 401 without one. |
-| **Dailymotion** | ⚠️ hand-off | ✅ search + channels | ✅ in-app | ❌ | `api.dailymotion.com` needs no key for `/videos?search=` and `/videos?channel=`. Playlists need auth and are not offered. Playback is HLS only (`player/metadata` returns a single `application/x-mpegURL` entry, no progressive MP4) and `dailymotion.com/embed/video/` answered **403** to this client, so a video opens with full metadata and a hand-off. |
+| **Dailymotion** | ⚠️ hand-off | ✅ search + channels | ✅ in-app | ❌ | `api.dailymotion.com` needs no key for `/videos?search=` and `/videos?channel=`. Playlists need auth and are not offered. Playback is HLS only (`player/metadata` returns a single `application/x-mpegURL` entry, no progressive MP4), and the CDN is deliberately gated: the manifest answers **403** with no `Referer`, **403** with a Dailymotion `Referer` alone, and **200** only when the request also carries `Origin: https://www.dailymotion.com` — while pinning `Access-Control-Allow-Origin` to that same origin. Playing it in-tab would mean forging both headers to defeat hotlink protection, so OJBS does not, and a video opens with full metadata and a hand-off. |
 | **Vimeo** | ❌ | ❌ | ❌ | ❌ | `api.vimeo.com` needs a token and `vimeo.com/search` answers **403**; channel pages are JavaScript shells. The only reachable surface is `vimeo.com/api/oembed.json`, which returns real metadata for one video. OJBS shows that metadata and hands off. |
 | **Threads** | ❌ | ❌ | ❌ | ❌ | Measured and unsupported. `threads.net/@user` returns a 281 KB SPA shell with zero `og:` tags and zero post payload in its 29 JSON blobs; a post URL returns the identical shell. There is no oEmbed endpoint (`/api/oembed` → 404). Nothing anonymous exists to build on. |
 
@@ -121,6 +121,11 @@ it is the single most likely thing to look broken on first deploy — see
 - **People search** as a chip strip; tap a handle to open that account.
 - **Profiles** with banner, avatar, bio, post/follower/following counts, and the author's
   recent feed below.
+- **Video plays in-tab.** A video post shows its poster and a play button; pressing it
+  fetches the public playlist and its MPEG-TS segments straight from `video.bsky.app` and
+  transmuxes them to fragmented MP4 in the page, then hands the result to Media Source
+  Extensions. Controls, volume and fullscreen are the browser's own. Nothing starts
+  transmuxing until you press play, so a feed of ten clips stays cheap.
 - Handles work in the address bar: paste `bsky.app/profile/…` or type `ojbs://bsky/<handle>`.
 
 **Mastodon**
@@ -140,8 +145,10 @@ it is the single most likely thing to look broken on first deploy — see
 **Dailymotion**
 - **Search and channel browsing** in-app: real titles, thumbnails, durations, uploaders and
   view counts, 30 results a page.
-- **Video pages** carry the full description and metadata plus a hand-off, because playback
-  is HLS-only and the embed endpoint refused this client.
+- **Video pages** carry the full description and metadata plus a hand-off. The CDN serves
+  the manifest only to a request carrying both a Dailymotion `Referer` and a Dailymotion
+  `Origin`, and pins CORS to its own origin, so fetching it from here would mean forging
+  those headers. The measured matrix is in `docs/COMPATIBILITY.md`.
 
 **Vimeo**
 - Metadata card for any `vimeo.com/<id>` URL: title, author, duration, thumbnail.
@@ -363,11 +370,14 @@ The address bar understands these. Anything else is treated as a search.
    functional difference from using the site.
 7. **oEmbed is metadata, not content.** A Pinterest card is a title and an image, not the
    interactive pin. X is the same.
-8. **Playback is a hand-off on Bluesky, Mastodon, Tumblr, Dailymotion and Vimeo.** OJBS
-   ships no HLS player and no dependency tree, and each of those platforms either serves
-   HLS only, refuses framing, or both. Their content is shown as cards with real metadata
-   and a one-click link to the original, which is the honest ceiling without adding a
-   player library or defeating a framing header.
+8. **Bluesky video plays in-tab; the rest is a hand-off.** Bluesky serves public HLS with
+   MPEG-TS segments, which no browser can hand to `<video>`, so OJBS ships a small
+   transmuxer (`app/hls.js`, no dependency tree) that converts the stream to fragmented MP4
+   in the page. Dailymotion stays a hand-off because its CDN requires a Dailymotion
+   `Referer` and `Origin` and pins CORS to its own origin — playing it would mean forging
+   those headers. Mastodon, Tumblr, Vimeo, Instagram, TikTok, X and Threads are hand-offs
+   for the same reason: HLS-only, framing-refused, or metadata-only. Their content is shown
+   as cards with real metadata and a one-click link to the original.
 9. **Threads has no anonymous surface at all.** It was measured, not assumed: the page is a
    JavaScript shell with no post payload and no oEmbed endpoint. It is listed as unsupported
    rather than half-built.

@@ -57,7 +57,7 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
 
 _SSL_CTX = ssl.create_default_context()
 
@@ -2111,8 +2111,10 @@ class Handler(BaseHTTPRequestHandler):
                      "profile": "yes", "playback": "embed",
                      "note": "No anonymous search. Creator embed pages list public videos and play inline."},
                     {"id": "bluesky", "name": "Bluesky", "search": "yes", "feed": "yes",
-                     "profile": "yes", "playback": "handoff",
-                     "note": "Public AppView reads. Video posts expose a public HLS playlist."},
+                     "profile": "yes", "playback": "embed",
+                     "note": "Public AppView reads, and video plays in-tab: the playlist and its "
+                             "MPEG-TS segments are CORS-open, so the page fetches them and "
+                             "transmuxes to fMP4 for Media Source."},
                     {"id": "mastodon", "name": "Mastodon", "search": "hashtags-only", "feed": "yes",
                      "profile": "yes", "playback": "handoff",
                      "note": "mastodon.social public API. Signed-out search returns accounts and tags, not statuses."},
@@ -2121,7 +2123,9 @@ class Handler(BaseHTTPRequestHandler):
                      "note": "Blog RSS plus the result set embedded in the public search page."},
                     {"id": "dailymotion", "name": "Dailymotion", "search": "yes", "feed": "yes",
                      "profile": "none", "playback": "handoff",
-                     "note": "Public REST API, no key. Playback is HLS only and the embed endpoint refused this client."},
+                     "note": "Public REST API, no key. Playback stays a hand-off: the CDN answers "
+                             "only to a Dailymotion Referer and Origin and pins CORS to its own "
+                             "origin, so fetching it here would mean forging those headers."},
                     {"id": "vimeo", "name": "Vimeo", "search": "none", "feed": "none",
                      "profile": "none", "playback": "handoff",
                      "note": "oEmbed metadata for a single video. Anonymous search and listings are refused."},

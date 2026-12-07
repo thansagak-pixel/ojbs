@@ -15,6 +15,7 @@ tests = [
  ("index", "/"),
  ("css", "/styles.css"),
  ("js", "/app.js"),
+ ("hls", "/hls.js"),
  ("favicon", "/favicon.svg"),
  ("caps", "/api/capabilities"),
  ("oembed yt", "/api/oembed?url=" + urllib.parse.quote("https://www.youtube.com/watch?v=dQw4w9WgXcQ")),
@@ -165,6 +166,19 @@ for name, path, field, keys in ROW_KEYS:
                     ("FAIL rows " + str(bad) if rows else "FAIL empty")))
     except Exception as e:
         out.append("ROWS " + name + "|ERR|" + type(e).__name__ + "|" + str(e)[:160])
+
+# The transmuxer has to arrive as a plain script ahead of the app module,
+# and it has to expose the player the card calls.
+try:
+    rq = urllib.request.Request(BASE + "/hls.js", headers={"User-Agent": "test"})
+    with urllib.request.urlopen(rq, timeout=25) as r:
+        ctype = (r.headers.get("content-type") or "").lower()
+        text = r.read().decode("utf-8", "ignore")
+    ok = "javascript" in ctype and "OJBSHLS" in text and "attach" in text
+    out.append("HLS script|" + ("PASS" if ok else
+               "FAIL ctype=" + ctype + " hasPlayer=" + str("OJBSHLS" in text)))
+except Exception as e:
+    out.append("HLS script|ERR|" + type(e).__name__ + "|" + str(e)[:160])
 
 import os
 open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_server.txt"),

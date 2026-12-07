@@ -143,6 +143,62 @@ accident. Every string that reaches the DOM — titles, authors, subreddit names
 messages — comes from an upstream response and is therefore untrusted. Attribute values are
 set as properties, which do not evaluate.
 
+### Client-side transmux
+Bluesky publishes video as HLS whose segments are MPEG-TS (`video/mp2t`, first byte
+`0x47`). There is no progressive file anywhere on that host — `<dir>/video.mp4` answers 404
+for every variant — and neither Chrome nor Firefox will feed MPEG-TS to `<video>`, while
+Media Source Extensions refuses it outright. So `app/hls.js` demuxes the transport stream
+and re-muxes the elementary streams as fragmented MP4.
+
+It runs **in the page, not on the server**. Bluesky's manifest and segments are served with
+`Access-Control-Allow-Origin: *`, so the browser can read them directly, and keeping the
+work here means not one byte of video passes through OJBS — which is what the project
+already promises.
+
+`hls.js` is a classic script, not a module, so it loads ahead of the `type="module"` app and
+exposes `window.OJBSHLS`. It has five layers:
+
+1. **Playlist parsing.** A master playlist is a variant list; a variant playlist is a
+   segment list. The parser tracks which one it is reading, because a segment URI after
+   `#EXTINF` must not be mistaken for a variant URI. Variants resolve against the master's
+   directory, segments against the variant's.
+2. **TS demuxer.** One pass over the 188-byte packets. PAT gives the PMT PID, the PMT gives
+   the elementary PIDs and stream types (`0x1b` H.264, `0x0f` AAC), and the PES layer
+   accumulates whole access units with their presentation timestamps. The PES header's
+   `PES_packet_length` trims the transport stream's byte stuffing, which would otherwise
+   reach the decoder.
+3. **H.264 Annex-B to AVCC.** Start codes are replaced with 32-bit lengths, SPS and PPS are
+   lifted out for the `avcC` record, and access unit delimiters are dropped. Unit boundaries
+   are the recorded start-code positions, not a backwards scan over zeros.
+4. **AAC out of ADTS.** The 7- or 9-byte ADTS headers are stripped to raw access units, and
+   the audio specific config is derived from the first frame's sampling index.
+5. **fMP4 muxer.** `moov` is written once from the first segment; every segment after it
+   contributes a `moof`/`mdat` pair whose `trun` carries per-sample duration, size and
+   flags. Box sizes are fixed, so the moof length is known before it is written and each
+   `trun`'s data offset is computed analytically rather than patched afterwards.
+
+Three details are load-bearing, and each one silently breaks Media Source when wrong:
+
+- `trex` is a **full box**. Written as a plain box, its `track_ID` lands where the parser
+  reads the version and the entire init segment is refused.
+- `tkhd` version 0 carries a **32-bit** duration. A 64-bit one shifts layer, volume and the
+  matrix by four bytes.
+- `stsz` is not a single-count table: it needs `sample_size` and `sample_count`.
+
+Width and height come from the sequence parameter set, including the cropping rectangle,
+rather than from the playlist's `RESOLUTION` tag — a variant is allowed to omit that tag,
+and a 0×0 sample entry is not a valid init segment.
+
+The player attaches a `MediaSource` only when the reader presses play, appends one segment
+at a time with a short lookahead, and evicts behind the playhead so a long clip cannot grow
+without bound. Failures are named: a dead playlist, a refused codec and a missing player
+script each produce a different message, and the original post stays one click away.
+
+Dailymotion is deliberately absent. Its CDN answers only to a request carrying both a
+Dailymotion `Referer` and a Dailymotion `Origin`, and pins `Access-Control-Allow-Origin` to
+its own origin, so playing it here would mean forging those headers to defeat hotlink
+protection. The measured matrix is in `COMPATIBILITY.md`.
+
 ## Back end
 
 `server.py` is a `ThreadingHTTPServer` with four jobs.
