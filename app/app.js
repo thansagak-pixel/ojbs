@@ -291,6 +291,15 @@ function parseInput(raw) {
       if (bTail[0] && bTail[0].toLowerCase() === 'search') {
         return { kind: 'bskysearch', q: decodeURIComponent(bTail.slice(1).join('/')) };
       }
+      // /bsky/post/<handle>/<rkey> is a single post. A handle always carries a
+      // dot, so it can never be mistaken for the literal 'post' segment.
+      if (bTail[0] && bTail[0].toLowerCase() === 'post' && bTail.length >= 3) {
+        return {
+          kind: 'bskypost',
+          handle: decodeURIComponent(bTail[1]),
+          rkey: decodeURIComponent(bTail[2])
+        };
+      }
       if (!bTail.length) return { kind: 'bskyhome' };
       return { kind: 'bskyprofile', handle: decodeURIComponent(bTail.join('/')) };
     }
@@ -494,6 +503,8 @@ function routeToInput(route) {
     case 'bskyhome': return 'ojbs://bsky';
     case 'bskysearch': return 'ojbs://bsky/search/' + encodeURIComponent(route.q || '');
     case 'bskyprofile': return 'ojbs://bsky/' + encodeURIComponent(route.handle || '');
+    case 'bskypost': return 'ojbs://bsky/post/' + encodeURIComponent(route.handle || '') +
+      '/' + encodeURIComponent(route.rkey || '');
     case 'mastohome': return 'ojbs://masto';
     case 'mastotag': return 'ojbs://masto/tag/' + encodeURIComponent(route.tag || '');
     case 'mastoacct': return 'ojbs://masto/' + encodeURIComponent(route.acct || '');
@@ -532,7 +543,7 @@ function navigate(input, options) {
   save();
 }
 
-var WATCH_KINDS = { ytvideo: 1, tiktok: 1, dmvideo: 1, vimeo: 1 };
+var WATCH_KINDS = { ytvideo: 1, tiktok: 1, dmvideo: 1, vimeo: 1, bskypost: 1 };
 function recordRecent(input, route) {
   if (!route || !WATCH_KINDS[route.kind] || input === 'ojbs://home') return;
   state.recent = state.recent.filter(function (r) { return r.input !== input; });
@@ -568,6 +579,7 @@ function titleFor(route, fallback) {
     case 'bskyhome': return 'Bluesky · Discover';
     case 'bskysearch': return 'Bluesky: ' + route.q;
     case 'bskyprofile': return '@' + route.handle + ' · Bluesky';
+    case 'bskypost': return '@' + route.handle + ' · Bluesky post';
     case 'mastohome': return 'Mastodon · Discover';
     case 'mastotag': return '#' + route.tag + ' · Mastodon';
     case 'mastoacct': return '@' + route.acct + ' · Mastodon';
@@ -635,6 +647,7 @@ var APP_OF = {
   bskyhome: 'bluesky',
   bskysearch: 'bluesky',
   bskyprofile: 'bluesky',
+  bskypost: 'bluesky',
   mastohome: 'mastodon',
   mastotag: 'mastodon',
   mastoacct: 'mastodon',
@@ -656,6 +669,20 @@ function syncScheme() {
   if (badge) badge.style.display = addressEl.value ? 'none' : '';
 }
 
+// Keeps the real URL in step with the route on screen. pushState is used
+// rather than assigning location.hash because assigning it fires hashchange,
+// which would loop straight back into navigation. The browser's own back and
+// forward buttons then work, and a copied URL opens the same page.
+function syncAddress(input) {
+  var target = (input === 'ojbs://home') ? (location.pathname + location.search) : ('#' + input);
+  if (location.hash === (input === 'ojbs://home' ? '' : '#' + input)) return;
+  try {
+    history.pushState(null, '', target);
+  } catch (err) {
+    /* A blocked History API leaves the app usable; only the URL stops tracking. */
+  }
+}
+
 function renderActive(showSpinner) {
   var tab = activeTab();
   if (!tab) return;
@@ -668,6 +695,7 @@ function renderActive(showSpinner) {
     addressEl.value = url === 'ojbs://home' ? '' : url;
     syncScheme();
   }
+  syncAddress(url);
 
   // Provisional title from the route immediately, so a tab never keeps the
   // previous page's label while a slower renderer is still fetching.
@@ -1769,6 +1797,7 @@ RENDERERS.instagram = function (route) {
    of pretending to have results. */
 
 var SEARCH_TABS = [
+  { key: 'all', label: 'All' },
   { key: 'youtube', label: 'YouTube' },
   { key: 'tiktok', label: 'TikTok' },
   { key: 'bluesky', label: 'Bluesky' },
@@ -1784,12 +1813,12 @@ RENDERERS.search = function (route) {
   if (!q) return RENDERERS.home();
 
   var enc = encodeURIComponent(q);
-  var active = SEARCH_TABS.some(function (t) { return t.key === route.tab; }) ? route.tab : 'youtube';
+  var active = SEARCH_TABS.some(function (t) { return t.key === route.tab; }) ? route.tab : 'all';
 
   var root = el('div', { class: 'vt-app vt-search-app' });
   root.setAttribute('data-title', 'Search: ' + q);
   root.appendChild(appSearchBar('Search every platform', function (value) {
-    navigate('ojbs://search?q=' + encodeURIComponent(value) + (active === 'youtube' ? '' : '&tab=' + active));
+    navigate('ojbs://search?q=' + encodeURIComponent(value) + (active === 'all' ? '' : '&tab=' + active));
   }, null, true));
 
   var tabBar = el('div', { class: 'st-tabs', role: 'tablist' });
@@ -1801,7 +1830,7 @@ RENDERERS.search = function (route) {
       'aria-selected': tab.key === active ? 'true' : 'false',
       text: tab.label,
       onclick: function () {
-        navigate('ojbs://search?q=' + enc + (tab.key === 'youtube' ? '' : '&tab=' + tab.key));
+        navigate('ojbs://search?q=' + enc + (tab.key === 'all' ? '' : '&tab=' + tab.key));
       }
     }));
   });
@@ -1810,6 +1839,53 @@ RENDERERS.search = function (route) {
   var panel = el('div', { class: 'st-panel' });
   root.appendChild(panel);
 
+  if (active === 'all') {
+    panel.appendChild(sectionHead('Every platform at once', 'Four live searches, run side by side'));
+    panel.appendChild(platformNote('Each block below is its own live request to its own platform. They are shown next to each other, not merged or ranked: a YouTube video and a Bluesky post are not comparable, and OJBS will not pretend they are.'));
+
+    var blocks = [
+      { label: 'YouTube', note: 'Videos', path: '/api/yt/search?q=' + enc, kind: 'grid' },
+      { label: 'Bluesky', note: 'Public posts', path: '/api/bsky/search?q=' + enc, kind: 'social', site: 'Bluesky' },
+      { label: 'Tumblr', note: 'Tagged posts', path: '/api/tumblr/search?tag=' + enc, kind: 'social', site: 'Tumblr' },
+      { label: 'Dailymotion', note: 'Videos', path: '/api/dm/search?q=' + enc, kind: 'dm' }
+    ];
+
+    blocks.forEach(function (block) {
+      var box = el('div', { class: 'st-block' });
+      box.appendChild(sectionHead(block.label, block.note));
+      var target = el('div');
+      box.appendChild(target);
+      target.appendChild(loadingBlock('Searching ' + block.label));
+      apiGet(block.path).then(function (data) {
+        target.textContent = '';
+        var items = (data.items || []).slice(0, 8);
+        if (!items.length) {
+          target.appendChild(emptyBlock('Nothing found', block.label + ' returned nothing for that query.'));
+          return;
+        }
+        if (block.kind === 'grid') { target.appendChild(videoGrid(items)); return; }
+        if (block.kind === 'social') { target.appendChild(socialFeed(items, block.site)); return; }
+        var grid = el('div', { class: 'vt-grid' });
+        items.forEach(function (item) { grid.appendChild(dmCard(item)); });
+        target.appendChild(grid);
+      }).catch(function (err) {
+        target.textContent = '';
+        target.appendChild(failBlock(err, block.label + ' search failed'));
+      });
+      panel.appendChild(box);
+    });
+
+    // Named rather than hidden. A missing block would read as "no results",
+    // which would be a different and false statement.
+    panel.appendChild(el('div', { class: 'st-block' },
+      sectionHead('Not in this list', 'No anonymous search endpoint'),
+      el('ul', { class: 'st-gaps' },
+        el('li', { text: 'TikTok: search is refused without a session. Creator pages do work.' }),
+        el('li', { text: 'Mastodon: signed out, search returns accounts and hashtags only.' }),
+        el('li', { text: 'Instagram: no anonymous surface at all.' }),
+        el('li', { text: 'Reddit: public listings answer, but not from every network.' }),
+        el('li', { text: 'Vimeo: oEmbed metadata only, no search.' }))));
+  }
   if (active === 'youtube') {
     panel.appendChild(sectionHead('YouTube', 'Live results, fetched anonymously'));
     var marked = el('div');
@@ -1954,7 +2030,9 @@ RENDERERS.search = function (route) {
       dHost.appendChild(failBlock(err, 'Dailymotion search failed'));
     });
   }
-  root.appendChild(el('p', { class: 'vt-note', text: 'Results are kept inside their own tab on purpose. Mixing platforms into one ranked list would imply a comparison OJBS cannot honestly make.' }));
+  if (active !== 'all') {
+    root.appendChild(el('p', { class: 'vt-note', text: 'Results are kept inside their own tab on purpose. Mixing platforms into one ranked list would imply a comparison OJBS cannot honestly make. The All tab shows them side by side without ranking them.' }));
+  }
   return root;
 };
 
@@ -2022,6 +2100,9 @@ function videoBlock(item) {
 
 function socialCard(item, site) {
   var name = item.author || item.blogTitle || item.blog || '';
+  // Bluesky cards know their handle and record key, so they can open inside
+  // OJBS. Other platforms only expose an external URL, and keep that.
+  var inApp = (site === 'Bluesky') && item.handle;
   var avatar = item.avatar
     ? el('img', { class: 'sc-avatar', src: item.avatar, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' })
     : el('div', { class: 'sc-avatar sc-avatar-fallback', text: (name || '?').slice(0, 1).toUpperCase() });
@@ -2030,7 +2111,15 @@ function socialCard(item, site) {
   else if (item.date) sub += (sub ? ' \u00b7 ' : '') + item.date;
   var head = el('div', { class: 'sc-head' }, avatar,
     el('div', { class: 'sc-who' },
-      el('span', { class: 'sc-name', text: name }),
+      inApp
+        ? el('button', {
+            class: 'sc-name sc-name-link',
+            type: 'button',
+            onclick: function () {
+              navigate('ojbs://bsky/' + encodeURIComponent(item.handle));
+            }
+          }, el('span', { text: name }))
+        : el('span', { class: 'sc-name', text: name }),
       el('span', { class: 'sc-handle', text: sub })));
   var body = el('div', { class: 'sc-body' });
   if (item.title && item.title !== item.text) {
@@ -2048,6 +2137,16 @@ function socialCard(item, site) {
     el('span', { text: '\u2665 ' + (item.likes || item.favourites || item.notes || 0) }),
     el('span', { text: '\u21bb ' + (item.reposts || item.reblogs || 0) }),
     el('span', { text: '\u21a9 ' + (item.replies || 0) }));
+  if (inApp && item.id) {
+    foot.appendChild(el('button', {
+      class: 'sc-inapp',
+      type: 'button',
+      onclick: function () {
+        navigate('ojbs://bsky/post/' + encodeURIComponent(item.handle) +
+                 '/' + encodeURIComponent(item.id));
+      }
+    }, el('span', { text: 'View post' })));
+  }
   var node = el('article', { class: 'sc-card' }, head, body, foot);
   if (item.tags && item.tags.length) {
     var tagRow = el('div', { class: 'sc-tags' });
@@ -2198,6 +2297,170 @@ RENDERERS.bskyprofile = function (route) {
     wrap.appendChild(socialFeed(items, 'Bluesky'));
     return wrap;
   }, 'That Bluesky feed is unavailable');
+  return root;
+};
+
+/* --- Bluesky: one post, its author, and honest related shelves ------- */
+
+// A trail of where the reader is, with every step but the last one clickable.
+// Used on post and profile pages so a deep page is never a dead end.
+function breadcrumbs(items) {
+  var bar = el('nav', { class: 'vt-crumbs', 'aria-label': 'Breadcrumb' });
+  items.forEach(function (item, index) {
+    if (index) bar.appendChild(el('span', { class: 'vt-crumb-sep', 'aria-hidden': 'true', text: '\u203a' }));
+    if (item.input) {
+      bar.appendChild(el('button', {
+        class: 'vt-crumb',
+        type: 'button',
+        onclick: function () { navigate(item.input); }
+      }, el('span', { text: item.label })));
+    } else {
+      bar.appendChild(el('span', { class: 'vt-crumb vt-crumb-here', text: item.label }));
+    }
+  });
+  return bar;
+}
+
+RENDERERS.bskypost = function (route) {
+  var handle = route.handle || '';
+  var rkey = route.rkey || '';
+
+  var root = el('div', { class: 'vt-app vt-bluesky' });
+  root.setAttribute('data-title', '@' + handle + ' \u00b7 Bluesky post');
+  root.appendChild(breadcrumbs([
+    { label: 'Bluesky', input: 'ojbs://bsky' },
+    { label: '@' + handle, input: 'ojbs://bsky/' + encodeURIComponent(handle) },
+    { label: 'Post' }
+  ]));
+
+  var postHost = el('div', { class: 'bp-post' });
+  var relatedHost = el('div', { class: 'bp-related' });
+  var authorHost = el('div');
+  root.appendChild(postHost);
+  relatedHost.appendChild(authorHost);
+  root.appendChild(relatedHost);
+
+  // The same author's other posts. getAuthorFeed is a real endpoint with a
+  // real ordering, so this shelf is a fact rather than a guess.
+  fetchInto(authorHost, '/api/bsky/feed?actor=' + encodeURIComponent(handle), function (data) {
+    var items = (data.items || []).filter(function (item) { return item.id !== rkey; }).slice(0, 6);
+    var wrap = el('div');
+    wrap.appendChild(sectionHead('More from @' + handle, 'Newest posts from the same author'));
+    if (!items.length) {
+      wrap.appendChild(platformNote('This author has no other public posts to show right now.'));
+      return wrap;
+    }
+    wrap.appendChild(socialFeed(items, 'Bluesky'));
+    return wrap;
+  }, 'Could not load that author\u2019s other posts');
+
+  fetchInto(postHost, '/api/bsky/post?actor=' + encodeURIComponent(handle) +
+    '&rkey=' + encodeURIComponent(rkey), function (data) {
+    var post = data.post || {};
+    var wrap = el('div');
+
+    // Reply context, when there is one. The parent is a real post, so it links
+    // to its own page rather than being described second-hand.
+    if (data.parent) {
+      var parent = data.parent;
+      var parentButton = el('button', {
+        class: 'bp-parent-link',
+        type: 'button',
+        onclick: function () {
+          if (parent.handle && parent.id) {
+            navigate('ojbs://bsky/post/' + encodeURIComponent(parent.handle) +
+                     '/' + encodeURIComponent(parent.id));
+          } else if (parent.handle) {
+            navigate('ojbs://bsky/' + encodeURIComponent(parent.handle));
+          }
+        }
+      }, el('span', { text: '@' + (parent.handle || 'someone') }));
+
+      wrap.appendChild(el('div', { class: 'bp-parent' },
+        el('span', { class: 'bp-parent-label', text: 'In reply to' }),
+        parentButton,
+        el('p', { class: 'bp-parent-text', text: (parent.text || '').slice(0, 200) })));
+    }
+
+    var authorRow = el('div', { class: 'bp-author' },
+      post.avatar
+        ? el('img', { class: 'sc-avatar-lg', src: post.avatar, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' })
+        : el('div', { class: 'sc-avatar-lg sc-avatar-fallback', text: (post.author || '?').slice(0, 1).toUpperCase() }),
+      el('div', { class: 'bp-author-who' },
+        el('button', {
+          class: 'bp-author-name',
+          type: 'button',
+          onclick: function () { navigate('ojbs://bsky/' + encodeURIComponent(post.handle || handle)); }
+        }, el('span', { text: post.author || post.handle || handle })),
+        el('span', { class: 'sc-handle', text: '@' + (post.handle || handle) }),
+        post.createdAt ? el('span', { class: 'sc-handle', text: timeAgo(post.createdAt) }) : null));
+
+    var card = el('article', { class: 'bp-card' }, authorRow);
+    if (post.text) card.appendChild(el('p', { class: 'bp-text', text: post.text }));
+    if (post.video) {
+      card.appendChild(videoBlock(post));
+    } else if (post.image) {
+      var img = el('img', { class: 'bp-media', src: post.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' });
+      img.addEventListener('error', function () { img.remove(); });
+      card.appendChild(img);
+    }
+
+    card.appendChild(el('div', { class: 'sc-foot bp-foot' },
+      el('span', { text: '\u2665 ' + (post.likes || 0) }),
+      el('span', { text: '\u21bb ' + (post.reposts || 0) }),
+      el('span', { text: '\u21a9 ' + (post.replies || 0) })));
+
+    if (post.hashtags && post.hashtags.length) {
+      var tags = el('div', { class: 'sc-tags' });
+      post.hashtags.forEach(function (tag) {
+        tags.appendChild(el('button', {
+          class: 'sc-tag',
+          type: 'button',
+          onclick: function () { navigate('ojbs://bsky/search/' + encodeURIComponent(tag)); }
+        }, el('span', { text: '#' + tag })));
+      });
+      card.appendChild(tags);
+    }
+
+    if (post.url) {
+      card.appendChild(el('a', {
+        class: 'sc-open',
+        href: post.url,
+        target: '_blank',
+        rel: 'noopener noreferrer nofollow',
+        text: 'Open on Bluesky'
+      }));
+    }
+    wrap.appendChild(card);
+
+    // A second shelf, built only from tags the author actually wrote. When
+    // there are none the page says so instead of inventing relevance.
+    var tagHost = el('div');
+    relatedHost.appendChild(tagHost);
+    var tags = post.hashtags || [];
+    if (tags.length) {
+      fetchInto(tagHost, '/api/bsky/search?q=' + encodeURIComponent(tags[0]), function (found) {
+        var others = (found.items || []).filter(function (item) { return item.id !== rkey; }).slice(0, 6);
+        var shelf = el('div');
+        shelf.appendChild(sectionHead('Posts tagged #' + tags[0],
+          'Public search results, not a recommendation'));
+        if (!others.length) {
+          shelf.appendChild(platformNote('No other public posts matched that tag just now.'));
+          return shelf;
+        }
+        shelf.appendChild(socialFeed(others, 'Bluesky'));
+        return shelf;
+      }, 'Could not search that tag');
+    } else {
+      tagHost.appendChild(el('div', {},
+        sectionHead('Related posts', ''),
+        platformNote('This post carries no hashtags, so there is nothing to search on. '
+          + 'OJBS will not invent a related feed to fill the space.')));
+    }
+
+    return wrap;
+  }, 'That post could not be loaded');
+
   return root;
 };
 
@@ -2776,12 +3039,21 @@ function boot() {
   });
 
   // Routing across reloads and deep links: #ojbs://...
+  // A typed address and the browser's back/forward both arrive here. The route
+  // is restored with replace, so returning to a page does not stack a second
+  // browser entry for it.
   function readHash() {
     var h = decodeURIComponent(location.hash.replace(/^#/, ''));
-    if (h) open(h);
+    if (!h) return;
+    var tab = activeTab();
+    if (tab && tab.input === h) return;
+    navigate(h, { replace: true });
   }
   window.addEventListener('hashchange', readHash);
-  if (location.hash.length > 1) readHash();
+  window.addEventListener('popstate', readHash);
+  if (location.hash.length > 1) {
+    navigate(decodeURIComponent(location.hash.replace(/^#/, '')), { replace: true });
+  }
 
   if (navigator.storage && navigator.storage.persist) {
     navigator.storage.persist().catch(function () {});

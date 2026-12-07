@@ -57,7 +57,7 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 
 _SSL_CTX = ssl.create_default_context()
 
@@ -134,6 +134,7 @@ BSKY_HOSTS = {
         re.compile(r"^/xrpc/app\.bsky\.actor\.searchActors$"),
         re.compile(r"^/xrpc/app\.bsky\.actor\.getProfile$"),
         re.compile(r"^/xrpc/app\.bsky\.feed\.getAuthorFeed$"),
+        re.compile(r"^/xrpc/app\.bsky\.feed\.getPostThread$"),
     ],
 }
 
@@ -920,6 +921,77 @@ def bsky_feed(handle: str) -> dict:
     return {"ok": True, "actor": handle, "source": "bluesky-appview", "items": items}
 
 
+BSKY_RKEY_RE = re.compile(r"^[A-Za-z0-9._~\-]{1,200}$")
+
+
+def bsky_hashtags(record: dict, text: str) -> list:
+    """The tags the author actually typed.
+
+    Facets carry them when the client sent rich-text features; the regex
+    covers posts written without them. Nothing is inferred or invented.
+    """
+    tags = []
+    for facet in record.get("facets") or []:
+        for feature in (facet or {}).get("features") or []:
+            if (feature or {}).get("$type") == "app.bsky.richtext.facet#tag":
+                tag = (feature.get("tag") or "").strip().lower()
+                if tag and tag not in tags:
+                    tags.append(tag)
+    if not tags:
+        for word in re.findall(r"#([\w\u00c0-\u024f]{2,40})", text or ""):
+            tag = word.lower()
+            if tag not in tags:
+                tags.append(tag)
+    return tags[:4]
+
+
+def bsky_thread(handle: str, rkey: str) -> dict:
+    """One post by handle and record key, with its author and reply context.
+
+    getPostThread takes an AT-URI. The AppView resolves a handle in place of
+    the DID - measured, both forms answer 200 with identical payloads - which
+    is what lets a card link here without carrying a DID around.
+    """
+    uri = "at://" + handle + "/app.bsky.feed.post/" + rkey
+    url = BSKY_RPC + "app.bsky.feed.getPostThread?" + urllib.parse.urlencode(
+        {"uri": uri, "depth": 0, "parentHeight": 1})
+    check_host(url, BSKY_HOSTS)
+    status, raw, _ = fetch(url, accept="application/json")
+
+    # A 400 here means the record is gone, not that the service is down, so it
+    # is reported as missing rather than as an outage.
+    if status == 400:
+        raise UpstreamError("That post is not available. It may have been deleted, "
+                            "hidden, or the link may be wrong.", 404, upstream=status)
+    if status != 200:
+        raise UpstreamError("That Bluesky post is unavailable right now.",
+                            424 if status < 500 else 502, upstream=status)
+    try:
+        payload = json.loads(raw.decode("utf-8", "ignore"))
+    except json.JSONDecodeError:
+        raise UpstreamError("Bluesky returned a non-JSON response.", 502, upstream=status)
+
+    thread = payload.get("thread") or {}
+    kind = thread.get("$type") or ""
+    if kind.endswith("#notFoundPost"):
+        raise UpstreamError("That post is not available. It was deleted or hidden.",
+                            404, upstream=200)
+    if kind.endswith("#blockedPost"):
+        raise UpstreamError("That post is not readable without an account.", 403, upstream=200)
+
+    post = thread.get("post")
+    if not isinstance(post, dict):
+        raise UpstreamError("Bluesky did not return that post.", 502, upstream=200)
+
+    item = bsky_post(post)
+    item["hashtags"] = bsky_hashtags(post.get("record") or {}, item["text"])
+
+    parent = thread.get("parent") or {}
+    context = bsky_post(parent["post"]) if isinstance(parent.get("post"), dict) else None
+
+    return {"ok": True, "source": "bluesky-appview", "post": item, "parent": context}
+
+
 # ---------------------------------------------------------------------------
 # Mastodon (mastodon.social public API)
 # ---------------------------------------------------------------------------
@@ -1598,6 +1670,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/bsky/feed":
             self.api_bsky_feed(query)
             return
+        if path == "/api/bsky/post":
+            self.api_bsky_post(query)
+            return
         if path == "/api/masto/tag":
             self.api_masto_tag(query)
             return
@@ -1939,6 +2014,23 @@ class Handler(BaseHTTPRequestHandler):
             self.json(200, cached)
             return
         result = bsky_feed(actor)
+        CACHE.put(key, result)
+        self.json(200, result)
+    def api_bsky_post(self, query: dict) -> None:
+        actor = (query.get("actor") or [""])[0].strip()
+        rkey = (query.get("rkey") or [""])[0].strip()
+        if not BSKY_HANDLE_RE.match(actor):
+            self.fail(400, "actor must be a Bluesky handle.")
+            return
+        if not BSKY_RKEY_RE.match(rkey):
+            self.fail(400, "rkey must be a Bluesky record key.")
+            return
+        key = "bsky:post:" + actor.lower() + "/" + rkey
+        cached = CACHE.get(key)
+        if cached is not None:
+            self.json(200, cached)
+            return
+        result = bsky_thread(actor, rkey)
         CACHE.put(key, result)
         self.json(200, result)
 

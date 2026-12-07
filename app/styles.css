@@ -907,3 +907,148 @@ body[data-app="vimeo"]       { --accent: #1ab7ea; --accent-2: #6ad6f5; }
   .sc-play { width: 52px; height: 52px; }
   .sc-play svg { width: 24px; height: 24px; }
 }
+
+/* ==================================================================
+   OJBS 2.4 — post pages, breadcrumbs, in-app card actions
+   ================================================================== */
+
+.vt-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 16px;
+  font-size: 0.82rem;
+  color: var(--text-dim);
+}
+.vt-crumb {
+  border: none;
+  background: none;
+  padding: 4px 2px;
+  font: inherit;
+  color: var(--text-dim);
+  cursor: pointer;
+  border-radius: 6px;
+}
+.vt-crumb:hover { color: var(--text); text-decoration: underline; }
+.vt-crumb-here { color: var(--text); font-weight: 600; }
+.vt-crumb-sep { opacity: 0.5; }
+
+/* The author name on a card is a link into that profile, so it looks like
+   one without turning the whole card into a button. */
+.sc-name-link {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.sc-name-link:hover { text-decoration: underline; }
+
+.sc-inapp {
+  border: 1px solid var(--border);
+  background: var(--bg-elev-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 5px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  margin-left: auto;
+}
+.sc-inapp:hover { border-color: var(--accent); color: var(--accent); }
+
+/* --- one post, at full size ---------------------------------------- */
+.bp-main { max-width: 720px; }
+.bp-card {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 20px;
+  margin-bottom: 26px;
+}
+.bp-author { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.bp-author-who { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.bp-author-name {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 1.02rem;
+  font-weight: 650;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+.bp-author-name:hover { text-decoration: underline; }
+.bp-text {
+  font-size: 1.05rem;
+  line-height: 1.6;
+  margin: 0 0 16px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.bp-media {
+  width: 100%;
+  height: auto;
+  max-height: 70vh;
+  object-fit: contain;
+  border-radius: 10px;
+  display: block;
+  margin-bottom: 16px;
+  background: var(--bg-elev-2);
+}
+.bp-foot { border-top: 1px solid var(--border); padding-top: 12px; }
+
+.bp-parent {
+  max-width: 720px;
+  border-left: 3px solid var(--border);
+  padding: 4px 0 4px 14px;
+  margin-bottom: 20px;
+  color: var(--text-dim);
+}
+.bp-parent-label { font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.bp-parent-link {
+  border: none;
+  background: none;
+  padding: 0 0 0 6px;
+  font: inherit;
+  font-size: 0.84rem;
+  color: var(--accent);
+  cursor: pointer;
+}
+.bp-parent-link:hover { text-decoration: underline; }
+.bp-parent-text { margin: 6px 0 0; font-size: 0.92rem; line-height: 1.5; overflow-wrap: anywhere; }
+
+.bp-related > div { margin-bottom: 30px; }
+
+@media (max-width: 720px) {
+  .bp-card { padding: 15px; border-radius: 12px; }
+  .bp-text { font-size: 1rem; }
+  .sc-inapp { padding: 7px 13px; font-size: 0.8rem; }
+  .vt-crumb { padding: 7px 3px; }
+}
+
+/* The All tab stacks one labelled block per platform. Blocks stay visually
+   separate on purpose: a shared frame would read as a single ranked list. */
+.st-block {
+  margin-bottom: 30px;
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--border);
+}
+.st-block:last-child { border-bottom: none; margin-bottom: 0; }
+.st-gaps {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--text-dim);
+  font-size: 0.88rem;
+  line-height: 1.7;
+}
+.st-gaps li { margin-bottom: 3px; }
+
+@media (max-width: 720px) {
+  .st-block { margin-bottom: 22px; padding-bottom: 16px; }
+  .st-gaps { font-size: 0.84rem; padding-left: 16px; }
+}

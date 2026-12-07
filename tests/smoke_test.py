@@ -180,6 +180,65 @@ try:
 except Exception as e:
     out.append("HLS script|ERR|" + type(e).__name__ + "|" + str(e)[:160])
 
+# --- 2.4: a single post is fetchable, and a missing one says so ------------
+# The record key changes as people post, so the handle and rkey are lifted from
+# a live search rather than frozen here. A hardcoded key would rot and start
+# reporting a working endpoint as broken.
+try:
+    seed = _get_json("/api/bsky/search?q=photography", 40).get("items") or []
+    if not seed:
+        out.append("POST fetch|FAIL search returned no posts to test with")
+    else:
+        handle, rkey = seed[0]["handle"], seed[0]["id"]
+        path = ("/api/bsky/post?actor=" + urllib.parse.quote(handle) +
+                "&rkey=" + urllib.parse.quote(rkey))
+        payload = _get_json(path, 40)
+        post = payload.get("post") or {}
+        missing = [k for k in ("ok", "post", "parent") if k not in payload]
+        missing += ["post." + k for k in ("handle", "id", "text", "hashtags") if k not in post]
+        out.append("POST fetch|" + ("PASS" if not missing else "FAIL missing " + ",".join(missing)))
+        same = post.get("handle") == handle and post.get("id") == rkey
+        out.append("POST identity|" + ("PASS" if same else
+                   "FAIL asked for " + handle + "/" + rkey + " got " +
+                   str(post.get("handle")) + "/" + str(post.get("id"))))
+except Exception as e:
+    out.append("POST fetch|ERR|" + type(e).__name__ + "|" + str(e)[:160])
+
+# A deleted or invented record is a 404, not a 502. Calling a missing post an
+# outage would be a false statement about the upstream.
+try:
+    rq = urllib.request.Request(BASE + "/api/bsky/post?actor=bsky.app&rkey=3zzzzzzzzzz2z",
+                                headers={"User-Agent": "test"})
+    urllib.request.urlopen(rq, timeout=30)
+    out.append("POST missing|FAIL expected 404, got 200")
+except urllib.error.HTTPError as e:
+    out.append("POST missing|" + ("PASS" if e.code == 404 else "FAIL got " + str(e.code)))
+except Exception as e:
+    out.append("POST missing|ERR|" + type(e).__name__ + "|" + str(e)[:160])
+
+# Validation still sits in front of the upstream call.
+for label, path in [
+    ("POST no rkey", "/api/bsky/post?actor=bsky.app"),
+    ("POST bad actor", "/api/bsky/post?actor=&rkey=abc"),
+]:
+    try:
+        rq = urllib.request.Request(BASE + path, headers={"User-Agent": "test"})
+        urllib.request.urlopen(rq, timeout=20)
+        out.append(label + "|FAIL expected 400")
+    except urllib.error.HTTPError as e:
+        out.append(label + "|" + ("PASS" if e.code == 400 else "FAIL got " + str(e.code)))
+    except Exception as e:
+        out.append(label + "|ERR|" + type(e).__name__ + "|" + str(e)[:160])
+
+# 2.3 behaviour has to survive 2.4: Bluesky plays in-tab, Dailymotion does not.
+try:
+    rows = {row["id"]: row for row in (_get_json("/api/capabilities", 20).get("platforms") or [])}
+    got = (rows.get("bluesky", {}).get("playback"),
+           rows.get("dailymotion", {}).get("playback"))
+    out.append("CAPS playback|" + ("PASS" if got == ("embed", "handoff") else "FAIL " + str(got)))
+except Exception as e:
+    out.append("CAPS playback|ERR|" + type(e).__name__ + "|" + str(e)[:160])
+
 import os
 open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_server.txt"),
      "w", encoding="utf-8").write("\n".join(out))
