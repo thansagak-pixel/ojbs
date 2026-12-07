@@ -269,7 +269,10 @@ function parseInput(raw) {
     if (head === 'ytc') {
       return { kind: 'ytchannel', channel: decodeURIComponent(parts.slice(1).join('/') || '') };
     }
-    if (head === 'tt') return { kind: 'tiktok', id: parts[1] || '' };
+    if (head === 'tt') {
+      if (!parts[1]) return { kind: 'ttuser', user: '' };
+      return { kind: 'tiktok', id: parts[1] };
+    }
     if (head === 'yts') {
       return { kind: 'ytsearch', q: qs.get('q') || decodeURIComponent(parts.slice(1).join('/') || '') };
     }
@@ -1571,7 +1574,7 @@ RENDERERS.ttuser = function (route) {
 
   if (!user) {
     root.appendChild(sectionHead('TikTok', 'Public creator profiles'));
-    root.appendChild(el('p', { class: 'vt-note', text: 'TikTok answers no feed or search request without a session, so OJBS does not invent one. What it can do anonymously is open any public creator and play their videos in-app. Type a handle above.' }));
+    root.appendChild(el('p', { class: 'vt-note', text: 'TikTok answers no feed or search request without a session, so OJBS does not invent one. What it can do anonymously is open any public creator and play their videos in-app. The list below is live: recent public videos pulled from several creators\u2019 embed pages, with no session and no invented feed.' }));
     root.appendChild(el('div', { class: 'vt-chips' }, ['natgeo', 'nasa', 'redbull', 'netflix'].map(function (handle) {
       return el('button', {
         class: 'vt-chip',
@@ -1580,6 +1583,36 @@ RENDERERS.ttuser = function (route) {
         onclick: function () { navigate('ojbs://ttu/' + handle); }
       });
     })));
+    var feed = el('div', { class: 'recent-list' });
+    root.appendChild(sectionHead('Across creators', 'Newest public videos OJBS can reach'));
+    root.appendChild(feed);
+    feed.appendChild(loadingBlock('Gathering public videos\u2026'));
+    var handles = ['natgeo', 'nasa', 'redbull', 'netflix'];
+    Promise.all(handles.map(function (h) {
+      return apiGet('/api/tiktok/user?user=' + encodeURIComponent(h)).then(function (d) {
+        return { handle: d.user || h, videos: (d.videos || []).slice(0, 3) };
+      }).catch(function () { return null; });
+    })).then(function (groups) {
+      feed.textContent = '';
+      var any = false;
+      groups.forEach(function (g) {
+        if (!g || !g.videos.length) return;
+        any = true;
+        feed.appendChild(el('div', { class: 'vt-head' }, el('h3', { text: '@' + g.handle })));
+        g.videos.forEach(function (v) {
+          feed.appendChild(el('button', {
+            class: 'recent-item',
+            type: 'button',
+            onclick: function () { navigate('ojbs://tt/' + v.id); }
+          },
+            el('span', { class: 'recent-title', text: v.caption ? v.caption.slice(0, 120) : v.id }),
+            el('span', { class: 'recent-sub', text: '@' + g.handle + ' \u00b7 ' + v.id })));
+        });
+      });
+      if (!any) {
+        feed.appendChild(emptyBlock('No public videos', 'TikTok returned no public videos for these creators right now.'));
+      }
+    });
     return root;
   }
 

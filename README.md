@@ -108,6 +108,10 @@ it is the single most likely thing to look broken on first deploy — see
 - Watch any public TikTok video in-app via the official player.
 - Open any public creator by `@handle`: OJBS reads the creator's public embed, parses the
   video ids, and renders **its own** creator grid that plays each one in place.
+- **Cross-creator discovery.** `ojbs://ttu/` (the TikTok chip) gathers the newest public
+  videos from several creators in parallel and lists them with their real captions, each one
+  opening the player. It is built from creator embeds OJBS can actually read, not from a feed
+  that does not exist.
 - TikTok offers no anonymous feed and no anonymous search. OJBS says that plainly on the
   creator page instead of inventing a feed.
 

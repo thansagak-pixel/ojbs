@@ -91,7 +91,9 @@ Rendering is where the honesty lives. Each renderer states what it is doing:
   fall back to a named empty state rather than an empty page.
 - `shorts` renders a scroll-snapped vertical column of `youtube-nocookie` frames, one per
   Short, capped at twelve so a large response does not create twelve live players.
-- `ttuser` parses nothing itself: the server returns resolved video ids and oEmbed metadata,
+- `ttuser` with no handle renders cross-creator discovery: four creator embeds are fetched in
+  parallel, each failure is swallowed so one dead handle cannot blank the page, and the real
+  captions are listed under their creator. It parses nothing itself: the server returns resolved video ids and oEmbed metadata,
   and the renderer builds a creator header plus a grid of the official vertical player. With no
   handle in the route it renders a chooser instead of a broken page.
 - `search` runs a live YouTube search in-app at the top, then lists the other platforms as
